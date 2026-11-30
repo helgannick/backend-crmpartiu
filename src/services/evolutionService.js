@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { WHATSAPP_SENDING_ENABLED, WHATSAPP_SUSPENDED_MESSAGE } from '../config/whatsapp.js';
 
 const EVOLUTION_API_URL = process.env.EVOLUTION_API_URL;
 const EVOLUTION_API_KEY = process.env.EVOLUTION_API_KEY;
@@ -31,6 +32,13 @@ export const evolutionService = {
   },
 
   async sendText(phone, message) {
+    // Trava final: nenhuma mensagem sai enquanto o envio estiver suspenso, qualquer que
+    // seja o caminho que chamou (cron, webhook, rota manual, código futuro).
+    if (!WHATSAPP_SENDING_ENABLED) {
+      console.warn('⛔ sendText bloqueado — envio de WhatsApp suspenso');
+      return { success: false, suspended: true, error: WHATSAPP_SUSPENDED_MESSAGE };
+    }
+
     const cleanPhone = phone.replace(/\D/g, '');
     const phoneWithDDI = cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
     const number = `${phoneWithDDI}@s.whatsapp.net`;

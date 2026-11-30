@@ -1,6 +1,7 @@
 import express from 'express';
 import { authMiddleware } from '../auth/authMiddleware.js';
 import { evolutionService } from '../services/evolutionService.js';
+import { WHATSAPP_SENDING_ENABLED, WHATSAPP_SUSPENDED_MESSAGE } from '../config/whatsapp.js';
 
 const router = express.Router();
 
@@ -16,6 +17,9 @@ router.get('/status', authMiddleware, async (req, res) => {
 
 // POST /api/whatsapp/send-test
 router.post('/send-test', authMiddleware, async (req, res) => {
+  if (!WHATSAPP_SENDING_ENABLED) {
+    return res.status(423).json({ success: false, suspended: true, error: WHATSAPP_SUSPENDED_MESSAGE });
+  }
   try {
     const { phone, message } = req.body;
 

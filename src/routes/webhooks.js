@@ -1,6 +1,7 @@
 import express from 'express';
 import { supabaseAdmin as supabase } from '../supabase/supabaseClient.js';
 import { birthdayService } from '../services/birthdayService.js';
+import { WHATSAPP_SENDING_ENABLED } from '../config/whatsapp.js';
 
 const router = express.Router();
 
@@ -26,7 +27,12 @@ router.post('/whatsapp', async (req, res) => {
 
         console.log(`💬 Mensagem recebida de: ${phone}`);
 
-        await birthdayService.handleIncomingMessage(phone, messageText);
+        // Suspenso: não envia o body pendente nem avança o fluxo (pending_reply fica intacto).
+        if (WHATSAPP_SENDING_ENABLED) {
+          await birthdayService.handleIncomingMessage(phone, messageText);
+        } else {
+          console.log('⏸️  Resposta automática suspensa — mensagem não processada');
+        }
       }
     }
 

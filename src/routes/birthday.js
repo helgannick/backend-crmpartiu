@@ -5,6 +5,7 @@ import { aiMessageService } from '../services/aiMessageService.js';
 import { evolutionService } from '../services/evolutionService.js';
 import { supabaseAdmin } from '../supabase/supabaseClient.js';
 import { sendCronAlert, sendWeeklyAuditReport } from '../services/alertService.js';
+import { WHATSAPP_SENDING_ENABLED, WHATSAPP_SUSPENDED_MESSAGE } from '../config/whatsapp.js';
 
 const router = express.Router();
 
@@ -42,6 +43,15 @@ function runInBackground(jobFn, label) {
     });
 }
 
+// Bloqueia rotas que disparam mensagens enquanto o envio de WhatsApp estiver suspenso.
+// 423 Locked: o pedido é válido, mas o recurso está travado de propósito.
+function sendingEnabled(req, res, next) {
+  if (!WHATSAPP_SENDING_ENABLED) {
+    return res.status(423).json({ success: false, suspended: true, error: WHATSAPP_SUSPENDED_MESSAGE });
+  }
+  next();
+}
+
 // Middleware de chave secreta para cron externo (sem cookie de sessão)
 function cronKeyMiddleware(req, res, next) {
   const key = req.query.key || req.headers['x-cron-key'];
@@ -62,7 +72,7 @@ router.post('/weekly-report', cronKeyMiddleware, async (req, res) => {
 });
 
 // POST /api/birthday/test/d7 — fluxo real: envia opener e salva body como pending_reply
-router.post('/test/d7', cronKeyMiddleware, async (req, res) => {
+router.post('/test/d7', cronKeyMiddleware, sendingEnabled, async (req, res) => {
   try {
     const { phone, name = 'Amigo' } = req.body;
     if (!phone) return res.status(400).json({ error: 'phone é obrigatório' });
@@ -78,19 +88,19 @@ router.post('/test/d7', cronKeyMiddleware, async (req, res) => {
 });
 
 // POST /api/birthday/run/d7
-router.post('/run/d7', authMiddleware, async (req, res) => {
+router.post('/run/d7', authMiddleware, sendingEnabled, async (req, res) => {
   res.json({ success: true, message: 'Job D-7 iniciado em background' });
   runInBackground(() => birthdayService.runPreBirthdayJob(), 'D-7');
 });
 
 // POST /api/birthday/run/d0
-router.post('/run/d0', authMiddleware, async (req, res) => {
+router.post('/run/d0', authMiddleware, sendingEnabled, async (req, res) => {
   res.json({ success: true, message: 'Job D-0 iniciado em background' });
   runInBackground(() => birthdayService.runBirthdayJob(), 'D-0');
 });
 
 // POST /api/birthday/run — roda limpeza + D-7 + D-0 sequencialmente
-router.post('/run', authMiddleware, async (req, res) => {
+router.post('/run', authMiddleware, sendingEnabled, async (req, res) => {
   res.json({ success: true, message: 'Jobs iniciados em background' });
   runInBackground(async () => {
     await birthdayService.expireStaleReplies(10);
@@ -101,6 +111,12 @@ router.post('/run', authMiddleware, async (req, res) => {
 
 // POST /api/birthday/cron — rota exclusiva para cron-job.org (chave fixa, sem expiração)
 router.post('/cron', cronKeyMiddleware, (req, res) => {
+  // Suspenso: responde 200 (para o cron-job.org não alertar falha) e não roda nada —
+  // nem a limpeza, nem D-7, nem D-0. Nenhuma mensagem acumulada é disparada.
+  if (!WHATSAPP_SENDING_ENABLED) {
+    console.log('⏸️  [cron] chamado, mas envio de WhatsApp está suspenso — nada executado');
+    return res.json({ success: true, suspended: true, message: WHATSAPP_SUSPENDED_MESSAGE });
+  }
   res.json({ success: true, message: 'Jobs iniciados em background' });
   runInBackground(async () => {
     await birthdayService.expireStaleReplies(10);

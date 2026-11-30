@@ -1,3 +1,12 @@
 node_modules/
 .env
 openapi.yaml
+
+# Sessões de teste (curl -c) — contêm tokens de autenticação
+cookies.txt
+*.cookies
+cookies*.txt
+
+# Variáveis de ambiente locais
+.env.*
+!.env.example
