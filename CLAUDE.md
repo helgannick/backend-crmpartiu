@@ -20,7 +20,7 @@
 ## Infraestrutura
 - **Backend:** https://backend-crmpartiu.onrender.com
 - **Keep-alive:** UptimeRobot → `GET /health` a cada 5 min
-- **Cron diário:** cron-job.org → `POST /api/birthday/cron?key=CRON_SECRET` às 09:00
+- **Cron diário:** ~~cron-job.org → `POST /api/birthday/cron` às 09:00~~ — **apagado em 2026-11-30** (ver "cron-job.org — jobs … APAGADOS")
 
 ## Variáveis de ambiente (.env)
 ```
@@ -240,6 +240,109 @@ Status possíveis: `pending_reply`, `sent`, `failed`, `expired`, `birthday_conve
 
 Retorna até 50 registros de `message_logs` do cliente, ordenados por `sent_at DESC`.
 Campos: `id, status, message_body, sent_at, metadata`.
+
+## ⛔ ENVIO DE WHATSAPP SUSPENSO (desde 2026-11-30)
+
+`src/config/whatsapp.js` → `WHATSAPP_SENDING_ENABLED = false`. Decisão do dono: toda
+comunicação via WhatsApp será centralizada na futura **Central de Campanhas**
+(`docs/central-de-campanhas.md` na raiz do projeto). Até lá:
+
+| Caminho | Comportamento suspenso |
+|---|---|
+| `POST /api/birthday/cron` (cron-job.org) | 200 `{ suspended: true }`, **não roda nada** (nem limpeza) |
+| `POST /api/birthday/run`, `/run/d7`, `/run/d0`, `/test/d7` | 423 Locked |
+| `POST /api/whatsapp/send-test` | 423 Locked |
+| Webhook `messages.upsert` | recebe, não responde (pending_reply intacto) |
+| `evolutionService.sendText` | trava final: retorna `{ success:false, suspended:true }` sem HTTP |
+
+Continua funcionando: `GET /api/birthday/panel`, `/preview`, `/dashboard/birthdays`, status
+de entrega no webhook, `/api/whatsapp/status`.
+
+**Constante no código, não env var, de propósito:** religar exige revisão + deploy.
+Não religar sem a fila persistente da Central (dedup, opt-out, limites, retomada).
+Teste: `tests/routes/whatsappSuspended.test.js`.
+
+**Rollback do backend para antes do commit da suspensão religa o cron de envios.** Procedimento
+seguro em `docs/publicacao-etapa0.md`: a suspensão vai num commit próprio, publicado antes, e
+nenhum rollback volta para antes dele.
+
+### cron-job.org — jobs de aniversários e relatório semanal APAGADOS (2026-11-30)
+
+O dono apagou o job que chamava `POST /api/birthday/cron` (em vez de só pausar). Nada chama
+mais os jobs de envio. Para recriar no futuro (só quando a Central de Campanhas existir):
+- URL: `https://backend-crmpartiu.onrender.com/api/birthday/cron?key=<CRON_SECRET>`
+  (o valor está nas variáveis de ambiente do Render — nunca colar em print/chat)
+- Método: **POST** · Agenda: diário 09:00 · Fuso: America/Sao_Paulo
+- Alternativa à `?key=`: header `x-cron-key: <CRON_SECRET>` (não aparece na URL/histórico)
+- Com a suspensão ativa a rota responde `{ suspended: true }` e não executa nada.
+
+O job do **relatório semanal** também foi apagado no mesmo dia. Para recriar:
+- URL: `https://backend-crmpartiu.onrender.com/api/birthday/weekly-report?key=<CRON_SECRET>`
+- Método: **POST** · Agenda: segunda-feira 06:00 · Fuso: America/Sao_Paulo
+- Só envia email (resumo de cadastros/edições/exclusões a partir de `audit_logs`), sem WhatsApp.
+  Depende da migration 006 — sem `audit_logs` a rota falha. Recriar junto com o histórico de atividades.
+
+Os dois jobs estavam configurados no **cron-job.org**, que é externo ao repositório. Nenhum
+job de cron roda dentro do backend (não há `node-cron` agendado em `server.js`).
+
+## Supabase corta respostas em 1000 linhas — SEMPRE paginar varreduras
+
+O `Max rows` do PostgREST neste projeto é **1000** (verificado em 2026-11-30). Qualquer
+`select` sem `.range()` sobre `clients` (63k+) devolve só 1000 linhas em ordem arbitrária,
+**sem erro**. Até 2026-11-30 isso fazia:
+- gráficos/listas do dashboard (cidades, origens, aniversariantes, funil, retenção, inativos)
+  calcularem sobre uma amostra de 1000;
+- a automação de aniversários ver ~1000 dos ~45k clientes do Rio (≈2% dos aniversariantes).
+
+**How to apply:**
+- Varredura/agregação → `fetchAllRows(table, columns, applyFilters)` de `src/utils/fetchAll.js`
+  (conta, depois busca páginas de 1000 em paralelo, ordenadas por `id`). `applyFilters` é
+  chamado por página: não colocar `.order/.range` nele.
+- Só precisa de número → `select('id', { count: 'exact', head: true })`, nunca trazer linhas.
+- `.in('id', lista)` com milhares de ids estoura a URL → usar `chunk(lista, 200)`.
+- `message_logs` também já passou de 1000 linhas.
+- Varreduras pesadas do dashboard (cidades, origens, clientes p/ inativos) ficam em cache de
+  10 min (`src/utils/memo.js`, em memória, por processo).
+
+### Aniversariantes: filtro no banco por ano (`src/utils/birthDate.js`)
+
+Sem view/RPC (mudança de schema), o filtro de mês/dia é gerado ano a ano de 1900 até o ano
+atual: `birthMonthOrFilter(m)` → `.or(...)` com um intervalo por ano; `birthDayDates(m, d)`
+→ `.in('birth_date', ...)` (29/02 só em ano bissexto). Anos fora desse intervalo (erro de digitação: 1196, 1888,
+2061, 2063, 2064) são descobertos por `birthOutlierYears()` (cache 10 min) e entram no filtro
+também — dashboard, lista (`GET /clients?month=`) e automação contam as mesmas pessoas.
+
+Validado contra varredura completa: novembro = 4734 (indicador e lista); 07/12 RJ c/ telefone = 122.
+
+## GET /dashboard/status — definições
+
+`{ customers, active_90d, interactions_total }`
+- `customers` — `bought_with_partiu = true`
+- `active_90d` — clientes distintos com `interactions` nos últimos 90 dias
+- `interactions_total` — se 0, `active_90d` não tem base: o front mostra "Clientes cadastrados"
+
+Antes contava `status = 'active'/'inactive'` — valores que nem o CHECK de 001 aceita.
+
+## Divergências entre migrations e o banco de PRODUÇÃO (verificado 2026-11-30)
+
+- `clients.status` **não existe** em produção (001 cria; nunca foi aplicada assim). Não filtrar por ela.
+- `audit_logs` **não existe** (006 nunca aplicada): `logAction`, `GET /audit/*`,
+  `/api/birthday/cron-status` e o log de execução do cron falham em silêncio. A 006 do repo
+  também é incompatível com o código (record_id NOT NULL, CHECK de action, sem RLS) —
+  versão revisada aguardando autorização em `docs/proposta-migration-006-audit-logs.md`.
+- `message_logs` aceita **SELECT/INSERT/UPDATE/DELETE pela chave anon** (sem RLS, privilégios
+  padrão). Correção proposta e testada, aguardando aprovação: migration 008 em
+  `docs/sql/008_message_logs_rls.sql` (ver `docs/proposta-rls-message-logs.md`). O backend usa
+  `supabaseAdmin` (service_role) em todos os acessos a `message_logs` — **manter assim**: se
+  algum código novo usar o cliente anon nessa tabela, vai receber 42501 depois da 008.
+- `client_events` e `client_music_genres` também legíveis pela anon (só ids).
+  `clients` e `interactions` estão protegidas.
+- `interactions` está **vazia** (não há tela que registre interações) — engajamento, retenção
+  e inativos (100%) não têm base real.
+- `lead_source` vazio em ~99,8% da base.
+- Evolution API: instância `crmpartiu` com `state: close` (WhatsApp desconectado). Todo envio
+  falha com HTTP 500 desde ~2026-05-19 (940 `failed` em `message_logs`). Reconectar via QR
+  code no painel da Evolution — não é problema de código.
 
 ## Endpoint GET /clients — ordenação
 

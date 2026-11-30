@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "../supabase/supabaseClient.js";
 import { withoutDeleted, onlyDeleted, softDelete, restore } from "../utils/softDelete.js";
 import { logAction } from "../services/auditService.js";
+import { birthMonthOrFilter, birthOutlierYears } from "../utils/birthDate.js";
 
 // clientsController usa supabaseAdmin: operações tocam lookup tables (events, music_genres)
 // que exigem bypass de RLS para criar registros dinamicamente via importação/registro público
@@ -253,12 +254,12 @@ export async function listClientsFiltered(query) {
     );
   }
 
-  if (month) {
-    const monthStr = String(month).padStart(2, "0");
-
-    supa = supa
-      .gte("birth_date", `1900-${monthStr}-01`)
-      .lte("birth_date", `2100-${monthStr}-31`);
+  // Antes: gte 1900-MM-01 / lte 2100-MM-31 — um intervalo de 200 anos que pegava quase todo
+  // mundo (e dava erro em meses de 30 dias). Agora filtra o mês em cada ano, incluindo os
+  // anos digitados errado que existem na base — mesma regra do indicador do dashboard.
+  const monthNum = Number(month);
+  if (Number.isInteger(monthNum) && monthNum >= 1 && monthNum <= 12) {
+    supa = supa.or(birthMonthOrFilter(monthNum, undefined, await birthOutlierYears()));
   }
 
   // Ordenação obrigatória: sem ORDER BY o Postgres devolve as linhas em ordem arbitrária,

@@ -2,6 +2,8 @@ import { supabaseAdmin as supabase } from '../supabase/supabaseClient.js';
 import { evolutionService } from './evolutionService.js';
 import { aiMessageService } from './aiMessageService.js';
 import { conversationFlowService } from './conversationFlowService.js';
+import { fetchAllRows } from '../utils/fetchAll.js';
+import { fetchClientsByBirthday } from '../utils/birthDate.js';
 
 function resolveClientName(client) {
   return { ...client, name: client.name.split(' ')[0] };
@@ -36,20 +38,17 @@ export const birthdayService = {
     const targetMonth = target.getMonth() + 1;
     const targetDay = target.getDate();
 
-    const { data, error } = await supabase
-      .from('clients')
-      .select('id, name, phone, city, gender, bought_with_partiu, birth_date')
-      .not('phone', 'is', null)
-      .not('birth_date', 'is', null)
-      .is('deleted_at', null)
-      .ilike('city', '%rio de janeiro%');
-
-    if (error) throw new Error('Erro ao buscar aniversariantes: ' + error.message);
-
-    return (data || []).filter(client => {
-      const d = new Date(client.birth_date);
-      return (d.getUTCMonth() + 1) === targetMonth && d.getUTCDate() === targetDay;
-    });
+    // Filtra o dia no banco e pagina. Antes buscava ~45k clientes do Rio sem .range() e o
+    // Supabase devolvia só 1000 — a automação via ~2% dos aniversariantes.
+    try {
+      return await fetchClientsByBirthday(
+        { month: targetMonth, day: targetDay },
+        'id, name, phone, city, gender, bought_with_partiu, birth_date',
+        (q) => q.not('phone', 'is', null).ilike('city', '%rio de janeiro%')
+      );
+    } catch (error) {
+      throw new Error('Erro ao buscar aniversariantes: ' + error.message);
+    }
   },
 
   async alreadySentCampaign(clientId, campaignType) {
@@ -112,16 +111,17 @@ export const birthdayService = {
     const year = new Date().getFullYear();
     const yearStart = `${year}-01-01`;
 
-    const [d7Clients, d0Clients, logsResult] = await Promise.all([
+    // message_logs já passa de 1000 linhas no ano — sem paginar, o status de envio de parte
+    // dos clientes sumia do painel.
+    const [d7Clients, d0Clients, yearLogs] = await Promise.all([
       this.getClientsByBirthdayOffset(7),
       this.getClientsByBirthdayOffset(0),
-      supabase
-        .from('message_logs')
-        .select('client_id, status, metadata, sent_at')
-        .gte('sent_at', yearStart)
+      fetchAllRows('message_logs', 'client_id, status, metadata, sent_at', (q) =>
+        q.gte('sent_at', yearStart)
+      ),
     ]);
 
-    const logs = (logsResult.data || []).filter(l => l.metadata?.campaign?.startsWith('birthday_'));
+    const logs = yearLogs.filter(l => l.metadata?.campaign?.startsWith('birthday_'));
 
     // Prioridade de status por cliente: converted > sent > pending_reply > failed > expired
     const priority = { birthday_converted: 5, sent: 4, pending_reply: 3, sending: 2, failed: 1, expired: 0 };

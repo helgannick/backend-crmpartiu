@@ -1,6 +1,13 @@
 import { supabaseAdmin } from "../supabase/supabaseClient.js";
 import { withoutDeleted } from "../utils/softDelete.js";
+import { fetchAllRows, chunk } from "../utils/fetchAll.js";
+import { fetchClientsByBirthday } from "../utils/birthDate.js";
+import { memo } from "../utils/memo.js";
 const supabase = supabaseAdmin;
+
+// Indicadores que varrem a base inteira (~6 s para 63k linhas) ficam em cache por 10 min.
+const FULL_SCAN_TTL_MS = 10 * 60 * 1000;
+const notDeleted = (q) => q.is("deleted_at", null);
 
 function normalizeCity(city) {
   if (!city) return null;
@@ -61,25 +68,16 @@ export async function getBirthdaysThisMonth() {
   const now = new Date();
   const month = now.getMonth() + 1;
 
-  const { data, error } = await withoutDeleted(
-    supabase.from("clients").select("*")
-  ).not("birth_date", "is", null);
+  // Filtra o mês no banco. Antes buscava a base sem paginar e só via 1000 de 63k clientes.
+  const data = await fetchClientsByBirthday({ month }, "*");
 
-  if (error) throw error;
-
-  // filtra pelo mês via JS (simples e eficiente)
-  const filtered = data
-    .filter((client) => {
-      const date = new Date(client.birth_date);
-      return date.getMonth() + 1 === month;
-    })
-    .sort((a, b) => {
-      const dayA = new Date(a.birth_date).getDate();
-      const dayB = new Date(b.birth_date).getDate();
-      return dayA - dayB;
-    });
-
-  return filtered;
+  // birth_date é DATE ("YYYY-MM-DD", meia-noite UTC): usar getUTC* para não cair no dia
+  // anterior quando o servidor roda em fuso negativo.
+  return data.sort(
+    (a, b) =>
+      new Date(a.birth_date).getUTCDate() - new Date(b.birth_date).getUTCDate() ||
+      a.name.localeCompare(b.name)
+  );
 }
 
 
@@ -92,21 +90,28 @@ export async function getRecentClients() {
   return data || [];
 }
 
+// Antes contava status = 'active'/'inactive', mas a coluna `clients.status` não existe em
+// produção (a consulta dava erro e o card mostrava 0). Definições atuais:
+//   customers  — contatos classificados como clientes (bought_with_partiu = true)
+//   active_90d — clientes distintos com interação registrada nos últimos 90 dias
+//   interactions_total — se for 0, `active_90d` não tem base e a tela não deve exibi-lo
 export async function getStatusCount() {
-  const activeQuery = await withoutDeleted(
-    supabase.from("clients").select("*", { count: "exact", head: true })
-  ).eq("status", "active");
+  const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
 
-  const inactiveQuery = await withoutDeleted(
-    supabase.from("clients").select("*", { count: "exact", head: true })
-  ).eq("status", "inactive");
+  const [customersRes, interactionsRes, recent] = await Promise.all([
+    withoutDeleted(supabase.from("clients").select("id", { count: "exact", head: true }))
+      .eq("bought_with_partiu", true),
+    withoutDeleted(supabase.from("interactions").select("id", { count: "exact", head: true })),
+    fetchAllRows("interactions", "client_id", (q) => notDeleted(q).gte("created_at", since)),
+  ]);
 
-  if (activeQuery.error) throw activeQuery.error;
-  if (inactiveQuery.error) throw inactiveQuery.error;
+  if (customersRes.error) throw customersRes.error;
+  if (interactionsRes.error) throw interactionsRes.error;
 
   return {
-    active: activeQuery.count || 0,
-    inactive: inactiveQuery.count || 0,
+    customers: customersRes.count || 0,
+    active_90d: new Set(recent.map((i) => i.client_id)).size,
+    interactions_total: interactionsRes.count || 0,
   };
 }
 
@@ -114,21 +119,19 @@ export async function getClientsByMonth() {
   const now = new Date();
   const year = now.getFullYear();
 
-  const start = new Date(year, 0, 1).toISOString();
-  const end = new Date(year, 11, 31, 23, 59, 59).toISOString();
-
-  const { data, error } = await withoutDeleted(
-    supabase.from("clients").select("created_at")
-  ).gte("created_at", start).lte("created_at", end);
-
-  if (error) throw error;
-
-  const months = Array(12).fill(0);
-
-  data.forEach((item) => {
-    const month = new Date(item.created_at).getMonth();
-    months[month]++;
-  });
+  // Uma contagem por mês (exata, sem trazer linhas) em vez de buscar created_at da base
+  // inteira — que vinha truncado em 1000 linhas.
+  const months = await Promise.all(
+    Array.from({ length: 12 }, async (_, m) => {
+      const { count, error } = await withoutDeleted(
+        supabase.from("clients").select("id", { count: "exact", head: true })
+      )
+        .gte("created_at", new Date(year, m, 1).toISOString())
+        .lt("created_at", new Date(year, m + 1, 1).toISOString());
+      if (error) throw error;
+      return count || 0;
+    })
+  );
 
   return [
     { month: "Jan", total: months[0] },
@@ -152,29 +155,40 @@ export async function getClientsByMonth() {
 /* ============================= */
 
 export async function getConversionFunnel() {
-  const { data, error } = await withoutDeleted(
-    supabase.from('clients').select(`
-      id,
-      bought_with_partiu,
-      client_events!client_events_client_id_fkey (event_id)
-    `)
+  // Mesma regra de antes (vip = comprou; recorrente = 3+ eventos; engajando = 1–2; novo = 0),
+  // mas sem buscar os 63k clientes com JOIN (vinha truncado em 1000). Conta vip e total no
+  // banco e só carrega os clientes que têm algum evento em client_events.
+  const [totalRes, vipRes, events] = await Promise.all([
+    withoutDeleted(supabase.from("clients").select("id", { count: "exact", head: true })),
+    withoutDeleted(supabase.from("clients").select("id", { count: "exact", head: true }))
+      .eq("bought_with_partiu", true),
+    fetchAllRows("client_events", "client_id"),
+  ]);
+  if (totalRes.error) throw totalRes.error;
+  if (vipRes.error) throw vipRes.error;
+
+  const eventsByClient = new Map();
+  events.forEach(({ client_id }) =>
+    eventsByClient.set(client_id, (eventsByClient.get(client_id) || 0) + 1)
   );
-  if (error) throw error;
 
-  const counts = { novo: 0, engajando: 0, recorrente: 0, vip: 0 };
+  const withEvents = [];
+  for (const ids of chunk([...eventsByClient.keys()], 200)) {
+    const { data, error } = await withoutDeleted(
+      supabase.from("clients").select("id, bought_with_partiu")
+    ).in("id", ids);
+    if (error) throw error;
+    withEvents.push(...data);
+  }
 
-  (data || []).forEach((c) => {
-    const eventCount = c.client_events?.length ?? 0;
-    if (c.bought_with_partiu) {
-      counts.vip++;
-    } else if (eventCount >= 3) {
-      counts.recorrente++;
-    } else if (eventCount >= 1) {
-      counts.engajando++;
-    } else {
-      counts.novo++;
-    }
+  const counts = { novo: 0, engajando: 0, recorrente: 0, vip: vipRes.count || 0 };
+  withEvents.forEach((c) => {
+    if (c.bought_with_partiu) return; // já contado em vip
+    const eventCount = eventsByClient.get(c.id);
+    if (eventCount >= 3) counts.recorrente++;
+    else counts.engajando++;
   });
+  counts.novo = (totalRes.count || 0) - counts.vip - counts.recorrente - counts.engajando;
 
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   const pct = (a, b) => (b > 0 ? +((a / b) * 100).toFixed(1) : 0);
@@ -198,12 +212,9 @@ export async function getEngagementTrends(months = 6) {
   const since = new Date();
   since.setMonth(since.getMonth() - months);
 
-  const { data, error } = await supabase
-    .from('interactions')
-    .select('client_id, created_at')
-    .gte('created_at', since.toISOString());
-
-  if (error) throw error;
+  const data = await fetchAllRows('interactions', 'client_id, created_at', (q) =>
+    notDeleted(q).gte('created_at', since.toISOString())
+  );
 
   const byMonth = {};
   (data || []).forEach(({ client_id, created_at }) => {
@@ -229,10 +240,9 @@ export async function getEngagementTrends(months = 6) {
 /* ============================= */
 
 export async function getTopSources() {
-  const { data, error } = await withoutDeleted(
-    supabase.from('clients').select('lead_source')
+  const data = await memo('top-sources', FULL_SCAN_TTL_MS, () =>
+    fetchAllRows('clients', 'lead_source', notDeleted)
   );
-  if (error) throw error;
 
   const map = {};
   let total = 0;
@@ -259,29 +269,23 @@ export async function getTopSources() {
 export async function getInactiveClients(days = 30) {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
-  const [{ data: clients, error: cErr }, { data: recentInteractions, error: iErr }] =
-    await Promise.all([
-      withoutDeleted(supabase.from('clients').select('id, name, created_at')),
-      supabase.from('interactions').select('client_id').gte('created_at', since),
-    ]);
-
-  if (cErr) throw cErr;
-  if (iErr) throw iErr;
-
-  const activeIds = new Set((recentInteractions || []).map((i) => i.client_id));
-  const inactive = (clients || []).filter((c) => !activeIds.has(c.id));
-
-  // Get last interaction date for inactive clients
-  const { data: lastInteractions } = await supabase
-    .from('interactions')
-    .select('client_id, created_at')
-    .in('client_id', inactive.map((c) => c.id))
-    .order('created_at', { ascending: false });
+  // Antes: clientes truncados em 1000 e um .in() com milhares de ids na URL. Agora pagina
+  // tudo e calcula a última interação por cliente a partir da tabela de interações inteira.
+  const [clients, interactions] = await Promise.all([
+    memo('clients:id,name,created_at', FULL_SCAN_TTL_MS, () =>
+      fetchAllRows('clients', 'id, name, created_at', notDeleted)
+    ),
+    fetchAllRows('interactions', 'client_id, created_at', notDeleted),
+  ]);
 
   const lastByClient = {};
-  (lastInteractions || []).forEach(({ client_id, created_at }) => {
-    if (!lastByClient[client_id]) lastByClient[client_id] = created_at;
+  interactions.forEach(({ client_id, created_at }) => {
+    if (!lastByClient[client_id] || created_at > lastByClient[client_id]) {
+      lastByClient[client_id] = created_at;
+    }
   });
+
+  const inactive = clients.filter((c) => !lastByClient[c.id] || lastByClient[c.id] < since);
 
   const now = Date.now();
   const enriched = inactive
@@ -295,7 +299,7 @@ export async function getInactiveClients(days = 30) {
     .sort((a, b) => b.days_inactive - a.days_inactive)
     .slice(0, 20);
 
-  const total = (clients || []).length;
+  const total = clients.length;
 
   return {
     count: inactive.length,
@@ -312,25 +316,22 @@ export async function getRetentionCohorts(months = 6) {
   const since = new Date();
   since.setMonth(since.getMonth() - months);
 
-  const [{ data: clients, error: cErr }, { data: interactions, error: iErr }] =
-    await Promise.all([
-      withoutDeleted(supabase.from('clients').select('id, created_at'))
-        .gte('created_at', since.toISOString()),
-      supabase.from('interactions').select('client_id, created_at'),
-    ]);
-
-  if (cErr) throw cErr;
-  if (iErr) throw iErr;
+  const [clients, interactions] = await Promise.all([
+    fetchAllRows('clients', 'id, created_at', (q) =>
+      notDeleted(q).gte('created_at', since.toISOString())
+    ),
+    fetchAllRows('interactions', 'client_id, created_at', notDeleted),
+  ]);
 
   // Index interactions by client_id
   const interactionsByClient = {};
-  (interactions || []).forEach(({ client_id, created_at }) => {
+  interactions.forEach(({ client_id, created_at }) => {
     if (!interactionsByClient[client_id]) interactionsByClient[client_id] = [];
     interactionsByClient[client_id].push(new Date(created_at).getTime());
   });
 
   const cohorts = {};
-  (clients || []).forEach(({ id, created_at }) => {
+  clients.forEach(({ id, created_at }) => {
     const key = created_at.slice(0, 7);
     if (!cohorts[key]) cohorts[key] = [];
     cohorts[key].push({ id, signupTs: new Date(created_at).getTime() });
@@ -362,11 +363,9 @@ export async function getRetentionCohorts(months = 6) {
 /* ============================= */
 
 export async function getClientsByCity() {
-  const { data, error } = await withoutDeleted(
-    supabase.from("clients").select("city")
+  const data = await memo("clients-by-city", FULL_SCAN_TTL_MS, () =>
+    fetchAllRows("clients", "city", notDeleted)
   );
-
-  if (error) throw error;
 
   const map = new Map();
 
