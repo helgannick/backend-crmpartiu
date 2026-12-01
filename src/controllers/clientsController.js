@@ -9,6 +9,25 @@ const supabase = supabaseAdmin;
 
 const isUUID = (val) => /^[0-9a-fA-F-]{36}$/.test(val);
 
+// Acha pelo nome (sem diferenciar maiúsculas) ou cria — mesma regra do cadastro.
+async function resolveGenreId(name) {
+  if (isUUID(name)) return name;
+  const { data: existing } = await supabase.from("music_genres").select("id").ilike("name", name).maybeSingle();
+  if (existing) return existing.id;
+  const { data: created, error } = await supabase.from("music_genres").insert([{ name }]).select().single();
+  if (error) throw error;
+  return created.id;
+}
+
+async function resolveEventId(name) {
+  if (isUUID(name)) return name;
+  const { data: existing } = await supabase.from("events").select("id").ilike("name", name).maybeSingle();
+  if (existing) return existing.id;
+  const { data: created, error } = await supabase.from("events").insert([{ name }]).select().single();
+  if (error) throw error;
+  return created.id;
+}
+
 /* ============================= */
 /* CREATE CLIENT */
 /* ============================= */
@@ -225,6 +244,7 @@ export async function getClientById(id) {
         music_genres!client_music_genres_genre_id_fkey (*)
       ),
       client_events!client_events_client_id_fkey (
+        attended_at,
         events!client_events_event_id_fkey (*)
       )
     `)
@@ -302,7 +322,18 @@ export async function updateClient(id, payload, user = null) {
     favorite_event,
     birth_date,
     contacted,
+    other_genre,
+    music_genre_other,
+    last_event,
   } = payload;
+
+  // "Outro gênero" e "Último evento" não são colunas de clients: viram vínculo em
+  // client_music_genres / client_events — mesma regra do cadastro (createClient).
+  // null/vazio = não faz nada (apagar o texto não remove histórico de eventos/gêneros).
+  const extraGenre = typeof (other_genre ?? music_genre_other) === "string"
+    ? (other_genre ?? music_genre_other).trim() : "";
+  const lastEventName = typeof last_event === "string" ? last_event.trim() : "";
+  const extraChanges = {};
 
   // captura estado anterior para audit log
   const { data: oldClient } = await supabase.from("clients").select("*").eq("id", id).maybeSingle();
@@ -365,29 +396,12 @@ export async function updateClient(id, payload, user = null) {
       .delete()
       .eq("client_id", id);
 
-    if (music_genres.length > 0) {
-      const resolvedGenreIds = await Promise.all(
-        music_genres.map(async (genre) => {
-          if (isUUID(genre)) return genre;
+    // "Outro gênero" entra junto na lista que substitui os gêneros
+    const genreList = extraGenre ? [...music_genres, extraGenre] : music_genres;
+    if (extraGenre) extraChanges.genre_added = extraGenre;
 
-          const { data: existingGenre } = await supabase
-            .from("music_genres")
-            .select("id")
-            .ilike("name", genre)
-            .maybeSingle();
-
-          if (existingGenre) return existingGenre.id;
-
-          const { data: newGenre, error: genreError } = await supabase
-            .from("music_genres")
-            .insert([{ name: genre }])
-            .select()
-            .single();
-
-          if (genreError) throw genreError;
-          return newGenre.id;
-        })
-      );
+    if (genreList.length > 0) {
+      const resolvedGenreIds = [...new Set(await Promise.all(genreList.map(resolveGenreId)))];
 
       const rows = resolvedGenreIds.map((genreId) => ({
         client_id: id,
@@ -402,8 +416,38 @@ export async function updateClient(id, payload, user = null) {
     }
   }
 
+  // Só "Outro gênero" (sem mexer na lista): adiciona o vínculo se ainda não existir
+  if (music_genres === undefined && extraGenre) {
+    const genreId = await resolveGenreId(extraGenre);
+    const { data: linked } = await supabase
+      .from("client_music_genres").select("genre_id").eq("client_id", id).eq("genre_id", genreId).maybeSingle();
+    if (!linked) {
+      const { error } = await supabase.from("client_music_genres").insert([{ client_id: id, genre_id: genreId }]);
+      if (error) throw error;
+    }
+    extraChanges.genre_added = extraGenre;
+  }
+
+  // "Último evento": registra presença (hoje). Não duplica se já é o último evento do cliente.
+  if (lastEventName) {
+    const eventId = await resolveEventId(lastEventName);
+    const { data: latest } = await supabase
+      .from("client_events").select("event_id")
+      .eq("client_id", id)
+      .order("attended_at", { ascending: false, nullsFirst: false })
+      .limit(1)
+      .maybeSingle();
+    if (latest?.event_id !== eventId) {
+      const { error } = await supabase
+        .from("client_events")
+        .insert([{ client_id: id, event_id: eventId, attended_at: new Date() }]);
+      if (error) throw error;
+      extraChanges.last_event = lastEventName;
+    }
+  }
+
   const updated = await getClientById(id);
-  logAction({ tableName: 'clients', recordId: id, action: 'UPDATE', oldValues: oldClient, newValues: updated, user });
+  logAction({ tableName: 'clients', recordId: id, action: 'UPDATE', oldValues: oldClient, newValues: updated, extraChanges, user });
   return updated;
 }
 

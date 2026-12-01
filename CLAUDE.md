@@ -245,8 +245,14 @@ falhava para quase toda a base (2026-12-01).
 
 - `music_genres` presente **substitui** todos os gêneros do cliente (delete + insert). O front
   só envia se a seleção mudou — nunca enviar `[]` sem ter carregado os gêneros atuais.
-- **Pendência conhecida:** `last_event` e `music_genre_other` são aceitos mas **ignorados** na
-  edição (não há colunas; no cadastro viram `client_events` / gênero novo).
+- `last_event` e `music_genre_other` (não são colunas) — corrigido em 2026-12-01, mesma regra do
+  cadastro: **último evento** → acha/cria o evento e registra presença em `client_events`
+  (attended_at = agora), sem duplicar se já é o último; **outro gênero** → acha/cria o gênero e
+  liga ao cliente (sozinho: adiciona sem mexer nos outros; com `music_genres`: entra na lista).
+  null/vazio não faz nada — **não remove** presenças nem gêneros. Registrar presença muda o
+  estágio do funil (engajando/recorrente). No histórico: `last_event` / `genre_added`.
+- `getClientById` traz `client_events(attended_at, events(*))` — o front usa para mostrar o
+  último evento atual no formulário.
 
 ## Endpoint GET /clients/deleted (Lixeira)
 

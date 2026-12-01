@@ -8,8 +8,8 @@ import { supabaseAdmin } from '../supabase/supabaseClient.js';
 //   INSERT  → { name }            (restauração: { restored: true })
 //   UPDATE  → só os campos simples que mudaram, antes/depois (ex.: { phone: "…" })
 //   DELETE  → { name }
-// Limitação conhecida: mudanças em tabelas ligadas (gêneros musicais, eventos) não entram no
-// detalhe do UPDATE — só colunas próprias de `clients`.
+// Mudanças em tabelas ligadas entram só via extraChanges (último evento registrado, gênero
+// adicionado pelo "Outro gênero"). Trocas na seleção de gêneros não detalham quais mudaram.
 const IGNORED = new Set(['id', 'created_at', 'updated_at']);
 const isScalar = (v) => v === null || ['string', 'number', 'boolean'].includes(typeof v);
 const pickName = (row) => (row?.name ? { name: row.name } : null);
@@ -28,9 +28,15 @@ export function changedFields(oldRow, newRow) {
   return { before, after };
 }
 
-export function minimizeAuditValues(action, oldValues, newValues) {
+// extraChanges: mudanças fora das colunas de clients (ex.: { last_event: 'Nome', genre_added: 'Funk' }),
+// registradas como "vazio → valor".
+export function minimizeAuditValues(action, oldValues, newValues, extraChanges = {}) {
   if (action === 'UPDATE') {
     const { before, after } = changedFields(oldValues, newValues);
+    for (const [key, value] of Object.entries(extraChanges || {})) {
+      before[key] = null;
+      after[key] = value;
+    }
     return { oldValues: before, newValues: after };
   }
   if (action === 'INSERT') {
@@ -40,9 +46,9 @@ export function minimizeAuditValues(action, oldValues, newValues) {
   return { oldValues, newValues };
 }
 
-export function logAction({ tableName, recordId, action, oldValues = null, newValues = null, user = {} }) {
+export function logAction({ tableName, recordId, action, oldValues = null, newValues = null, extraChanges = {}, user = {} }) {
   const minimized = tableName === 'clients'
-    ? minimizeAuditValues(action, oldValues, newValues)
+    ? minimizeAuditValues(action, oldValues, newValues, extraChanges)
     : { oldValues, newValues };
 
   // Fire-and-forget: falha no audit log nunca quebra a operação principal
