@@ -70,7 +70,8 @@ describe('WhatsApp suspenso', () => {
   });
 
   it('webhook recebe mensagem mas não responde automaticamente', async () => {
-    const res = await request(app).post('/api/webhooks/whatsapp').send({
+    process.env.WHATSAPP_WEBHOOK_SECRET = 'w'.repeat(40); // webhook é seguro por padrão
+    const res = await request(app).post('/api/webhooks/whatsapp').set('x-webhook-secret', 'w'.repeat(40)).send({
       event: 'messages.upsert',
       data: { key: { fromMe: false, remoteJid: '5521999999999@s.whatsapp.net' }, message: { conversation: 'sim' } },
     });

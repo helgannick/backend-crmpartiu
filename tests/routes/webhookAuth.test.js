@@ -27,12 +27,27 @@ beforeEach(() => {
 });
 afterAll(() => { process.env.WHATSAPP_WEBHOOK_SECRET = original; });
 
-describe('webhook sem segredo configurado (comportamento atual)', () => {
-  it('aceita e avisa no log', async () => {
+describe('webhook sem segredo configurado (seguro por padrão)', () => {
+  beforeEach(() => { jest.spyOn(console, 'error').mockImplementation(() => {}); });
+
+  it('recusa (401) e não toca no banco', async () => {
     delete process.env.WHATSAPP_WEBHOOK_SECRET;
     const res = await hook();
-    expect(res.status).toBe(200);
-    expect(from).toHaveBeenCalled();
+    expect(res.status).toBe(401);
+    expect(res.body.reason).toBe('webhook_not_configured');
+    expect(from).not.toHaveBeenCalled();
+  });
+
+  it('recusa mesmo se a chamada mandar algum token', async () => {
+    delete process.env.WHATSAPP_WEBHOOK_SECRET;
+    const res = await hook('?token=qualquer');
+    expect(res.status).toBe(401);
+    expect(from).not.toHaveBeenCalled();
+  });
+
+  it('variável vazia conta como ausente', async () => {
+    process.env.WHATSAPP_WEBHOOK_SECRET = '';
+    expect((await hook()).status).toBe(401);
   });
 });
 

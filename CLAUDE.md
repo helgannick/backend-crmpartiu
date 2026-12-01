@@ -284,6 +284,7 @@ SQL Editor (não pelo `apply-migrations.sh`) e copiadas para `supabase/migration
 refletir o banco. Ambas idempotentes. A `006` antiga (`006_create_audit_log.sql`, nunca aplicada)
 foi substituída por `006_audit_logs.sql`, também aplicada pelo SQL Editor em 2026-12-01.
 `010_contact_consents.sql` idem (aplicada em 2026-12-01; anon negado, backend só SELECT/INSERT).
+`011_consent_phone.sql` e `012_campaigns_fase_a.sql` idem (aplicadas em 2026-12-01).
 
 ## Endpoint GET /clients/:id/messages
 
@@ -353,9 +354,11 @@ as tabelas eram abertas; com 006/008/009 apareceu como `permission denied for ta
 
 ## Webhook da Evolution — `WHATSAPP_WEBHOOK_SECRET` (2026-12-01)
 
-`src/middleware/webhookAuth.js` no `POST /api/webhooks/whatsapp`. Com a variável definida, exige o
-mesmo valor no header `x-webhook-secret` (preferível) ou em `?token=` (comparação em tempo
-constante); sem ela, segue aberto e loga `[webhook] ... SEM autenticação` (uma vez por processo).
+`src/middleware/webhookAuth.js` no `POST /api/webhooks/whatsapp`. **Seguro por padrão** (decisão
+do dono): exige o valor da variável no header `x-webhook-secret` (preferível) ou em `?token=`
+(comparação em tempo constante). **Sem a variável, recusa tudo (401)** e loga
+`[webhook] ... não configurado — eventos RECUSADOS` (no máx. 1×/min). Status de entrega da
+Evolution não são gravados enquanto não configurar — sem impacto com o envio suspenso.
 
 **Ativar (decisão do dono — muda env do Render e config da Evolution):**
 1. Gerar segredo: `openssl rand -hex 32`.
@@ -365,7 +368,7 @@ constante); sem ela, segue aberto e loga `[webhook] ... SEM autenticação` (uma
    Fazer os passos 2 e 3 juntos: entre um e outro os eventos da Evolution recebem 401.
 4. Conferir no log que não aparece mais "SEM autenticação" nem "chamada recusada".
 
-Fazer antes de religar envios (pré-requisito da Central de Campanhas). Quando os envios
+Passo a passo completo: `docs/webhook-evolution.md`. Fazer antes de religar envios. Quando os envios
 voltarem, avaliar tirar o webhook do limitador `general` (100/15 min por IP) — a Evolution chama
 sempre do mesmo IP.
 
@@ -379,6 +382,25 @@ sempre do mesmo IP.
   **não registra, loga e o cadastro segue** (`consent_recorded: false` na resposta).
 - A Central de Campanhas deve usar esta tabela para filtrar quem pode receber e gravar opt-out.
 - `instagram` agora é aceito/salvo no cadastro (antes o público mandava `Instagram` e sumia).
+
+## Central de Campanhas — Fase A (migrations 011 e 012 APLICADAS em 2026-12-01)
+
+Regras do dono e fases: `docs/central-de-campanhas.md`. Código (sem nenhuma rota de envio):
+- `src/utils/phone.js` → `normalizePhone()` ("55"+DDD+número; 10 ou 11 dígitos; celular de 11
+  começa com 9; DDD 11–99) e `phoneKind()`. Chave de dedup/consentimento/supressão. Nunca
+  alterar `clients.phone` — normalizar na hora.
+- `src/services/campaigns/eligibility.js` → `checkEligibility(phones)` / `decideEligibility()`:
+  opção A (só opt-in comprovável **por número**); supressão `complaint/manual/invalid_number`
+  bloqueia sempre; `opt_out` bloqueia salvo novo opt-in posterior. Chamar **antes de cada envio**.
+- `src/services/campaigns/optOut.js` → `isOptOutMessage()` (palavra sozinha: SAIR, PARAR, STOP…)
+  e `recordOptOut()` (evento `opted_out` + supressão `opt_out`; **lança** se falhar).
+- `src/services/campaigns/templates.js` → variáveis `{{primeiro_nome}}`, `{{nome}}`, `{{cidade}}`;
+  `validateTemplate()` / `renderTemplate()`.
+- Migrations em `docs/sql/`: **011** (`contact_consents.phone_normalized`, `client_id` opcional) e
+  **012** (`message_templates`, `whatsapp_suppressions`, `campaigns`, `campaign_messages`,
+  `message_attempts`). Nada se apaga (status/somente-inserção); só o backend acessa.
+- Consentimento: texto **v2** (`cadastro-2026-12-v2`) e telefone gravado no aceite; v1 mantido
+  para histórico (1 aceite sem telefone — não vale para campanhas).
 
 ## POST /auth/change-password (troca de senha pelo próprio usuário)
 

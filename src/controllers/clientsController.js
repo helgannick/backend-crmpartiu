@@ -225,6 +225,7 @@ export async function createClient(payload, user = null) {
   if (marketing_consent === true) {
     consent = await recordConsent({
       clientId,
+      phone, // telefone de destino no momento do aceite (consentimento vale por número)
       source: user === 'public' ? 'cadastro_publico' : 'crm',
       version: consent_version,
     });
