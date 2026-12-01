@@ -351,6 +351,24 @@ as tabelas eram abertas; com 006/008/009 apareceu como `permission denied for ta
 - `getUser(token)` é seguro (não guarda sessão).
 - Teste: `tests/routes/auth.test.js` (login e refresh não chamam o admin).
 
+## Webhook da Evolution — `WHATSAPP_WEBHOOK_SECRET` (2026-12-01)
+
+`src/middleware/webhookAuth.js` no `POST /api/webhooks/whatsapp`. Com a variável definida, exige o
+mesmo valor no header `x-webhook-secret` (preferível) ou em `?token=` (comparação em tempo
+constante); sem ela, segue aberto e loga `[webhook] ... SEM autenticação` (uma vez por processo).
+
+**Ativar (decisão do dono — muda env do Render e config da Evolution):**
+1. Gerar segredo: `openssl rand -hex 32`.
+2. Render → Environment → `WHATSAPP_WEBHOOK_SECRET=<segredo>` (redeploy automático).
+3. Painel da Evolution → webhook da instância `crmpartiu`: header `x-webhook-secret: <segredo>`,
+   ou URL `https://backend-crmpartiu.onrender.com/api/webhooks/whatsapp?token=<segredo>`.
+   Fazer os passos 2 e 3 juntos: entre um e outro os eventos da Evolution recebem 401.
+4. Conferir no log que não aparece mais "SEM autenticação" nem "chamada recusada".
+
+Fazer antes de religar envios (pré-requisito da Central de Campanhas). Quando os envios
+voltarem, avaliar tirar o webhook do limitador `general` (100/15 min por IP) — a Evolution chama
+sempre do mesmo IP.
+
 ## Consentimento de contato (LGPD) — `contact_consents` (migration 010, APLICADA em 2026-12-01)
 
 - Tabela de **histórico** (somente inserção): cada linha = opt-in/opt-out por canal, com

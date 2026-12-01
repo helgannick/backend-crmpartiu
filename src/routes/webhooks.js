@@ -2,11 +2,12 @@ import express from 'express';
 import { supabaseAdmin as supabase } from '../supabase/supabaseClient.js';
 import { birthdayService } from '../services/birthdayService.js';
 import { WHATSAPP_SENDING_ENABLED } from '../config/whatsapp.js';
+import { webhookAuth } from '../middleware/webhookAuth.js';
 
 const router = express.Router();
 
-// POST /api/webhooks/whatsapp
-router.post('/whatsapp', async (req, res) => {
+// POST /api/webhooks/whatsapp — protegido por WHATSAPP_WEBHOOK_SECRET quando configurado
+router.post('/whatsapp', webhookAuth, async (req, res) => {
   try {
     const { event, data } = req.body;
 
