@@ -247,12 +247,24 @@ Restaurar: `POST /clients/:id/restore` (limpa `deleted_at`).
 `{ connected, state, instance, error?, sending_enabled }` — só lê `connectionState` na Evolution
 (não reconecta nem envia). `sending_enabled` = `WHATSAPP_SENDING_ENABLED`.
 
+## Histórico de atividades (audit_logs — migration 006 revisada, APLICADA em 2026-12-01)
+
+- **Minimização (LGPD)** em `src/services/auditService.js`: INSERT → `{ name }` (restauração:
+  `{ restored: true }`), UPDATE → só colunas simples de `clients` que mudaram (antes/depois),
+  DELETE → `{ name }`. Nunca gravar o cadastro inteiro. Mudanças em gêneros/eventos (tabelas
+  ligadas) não entram no detalhe.
+- Importação em massa (`/clients/bulk`) **não** gera histórico.
+- `GET /audit/logs?page=&limit=&table=&action=` (limit ≤ 100) → `{ total, page, limit, data }`,
+  cada item com `record_name` / `record_deleted` (buscados em `clients`).
+- `GET /audit/clients/:id/history` (≤ 100). Tabela inexistente → **503 `AUDIT_UNAVAILABLE`**.
+- Tabela é somente-inserção: backend só tem SELECT/INSERT + trigger bloqueia UPDATE/DELETE.
+
 ## Migrations aplicadas fora do script
 
 `008_message_logs_rls.sql` e `009_dashboard_count_views.sql` foram aplicadas em 2026-12-01 pelo
 SQL Editor (não pelo `apply-migrations.sh`) e copiadas para `supabase/migrations/` para o repo
-refletir o banco. Ambas idempotentes. A `006` do repo **nunca** foi aplicada e está desatualizada
-(ver `docs/proposta-migration-006-audit-logs.md`).
+refletir o banco. Ambas idempotentes. A `006` antiga (`006_create_audit_log.sql`, nunca aplicada)
+foi substituída por `006_audit_logs.sql`, também aplicada pelo SQL Editor em 2026-12-01.
 
 ## Endpoint GET /clients/:id/messages
 
@@ -374,10 +386,9 @@ Antes contava `status = 'active'/'inactive'` — valores que nem o CHECK de 001 
 ## Divergências entre migrations e o banco de PRODUÇÃO (verificado 2026-11-30)
 
 - `clients.status` **não existe** em produção (001 cria; nunca foi aplicada assim). Não filtrar por ela.
-- `audit_logs` **não existe** (006 nunca aplicada): `logAction`, `GET /audit/*`,
-  `/api/birthday/cron-status` e o log de execução do cron falham em silêncio. A 006 do repo
-  também é incompatível com o código (record_id NOT NULL, CHECK de action, sem RLS) —
-  versão revisada aguardando autorização em `docs/proposta-migration-006-audit-logs.md`.
+- `audit_logs` **existe desde 2026-12-01** (006 revisada, aplicada pelo SQL Editor). Antes não
+  existia e `logAction`/`GET /audit/*` falhavam em silêncio. O arquivo antigo
+  `006_create_audit_log.sql` (nunca aplicado) foi substituído por `006_audit_logs.sql`.
 - `message_logs` **protegida desde 2026-12-01 (migration 008, aplicada no SQL Editor)**: RLS
   ligado, **nenhuma policy**, `anon`/`authenticated` sem privilégio; só `service_role` acessa.
   Antes, a policy "service role full access" valia para `{public}` com `USING (true)` e a chave
