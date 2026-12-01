@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "../supabase/supabaseClient.js";
 import { withoutDeleted, onlyDeleted, softDelete, restore } from "../utils/softDelete.js";
 import { logAction } from "../services/auditService.js";
-import { birthMonthOrFilter, birthOutlierYears } from "../utils/birthDate.js";
+import { birthMonthOrFilter, safeBirthOutlierYears } from "../utils/birthDate.js";
 
 // clientsController usa supabaseAdmin: operações tocam lookup tables (events, music_genres)
 // que exigem bypass de RLS para criar registros dinamicamente via importação/registro público
@@ -259,7 +259,7 @@ export async function listClientsFiltered(query) {
   // anos digitados errado que existem na base — mesma regra do indicador do dashboard.
   const monthNum = Number(month);
   if (Number.isInteger(monthNum) && monthNum >= 1 && monthNum <= 12) {
-    supa = supa.or(birthMonthOrFilter(monthNum, undefined, await birthOutlierYears()));
+    supa = supa.or(birthMonthOrFilter(monthNum, undefined, await safeBirthOutlierYears()));
   }
 
   // Ordenação obrigatória: sem ORDER BY o Postgres devolve as linhas em ordem arbitrária,

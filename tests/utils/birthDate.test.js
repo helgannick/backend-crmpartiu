@@ -35,3 +35,20 @@ describe('birthDayDates', () => {
     expect(birthDayDates(11, 17, 1900, [2063, 1196])).toEqual(['1196-11-17', '1900-11-17', '2063-11-17']);
   });
 });
+
+describe('safeBirthOutlierYears', () => {
+  it('não derruba quem chama quando o banco dá timeout', async () => {
+    const { jest } = await import('@jest/globals');
+    jest.resetModules();
+    jest.unstable_mockModule('../../src/supabase/supabaseClient.js', () => {
+      const fail = { select: () => fail, is: () => fail, lt: () => fail, gt: () => fail, order: () => fail,
+        limit: () => Promise.resolve({ data: null, error: new Error('canceling statement due to statement timeout') }) };
+      return { supabaseAdmin: { from: () => fail } };
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const { safeBirthOutlierYears } = await import('../../src/utils/birthDate.js');
+    await expect(safeBirthOutlierYears()).resolves.toEqual([]);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});

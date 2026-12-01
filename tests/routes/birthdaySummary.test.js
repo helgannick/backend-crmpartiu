@@ -31,6 +31,7 @@ jest.unstable_mockModule('../../src/supabase/supabaseClient.js', () => ({
 jest.unstable_mockModule('../../src/utils/birthDate.js', () => ({
   fetchClientsByBirthday: jest.fn(),
   birthOutlierYears: jest.fn().mockResolvedValue([2063]),
+  safeBirthOutlierYears: jest.fn().mockResolvedValue([2063]),
   birthMonthOrFilter: jest.fn(() => 'and(birth_date.gte.1990-12-01,birth_date.lt.1991-01-01)'),
   birthDayDates: jest.fn(() => ['1990-12-01']),
 }));

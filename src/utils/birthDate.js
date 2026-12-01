@@ -1,5 +1,6 @@
 import { fetchAllRows } from './fetchAll.js';
 import { memo } from './memo.js';
+import { supabaseAdmin } from '../supabase/supabaseClient.js';
 
 // O Postgres não filtra "mês/dia de aniversário" via PostgREST sem uma view ou RPC
 // (mudança de schema, não autorizada). Em vez disso, gera um filtro por ano: um intervalo
@@ -40,16 +41,40 @@ export function birthDayDates(month, day, lastYear = currentYear(), extraYears =
     .map((y) => `${pad(y, 4)}-${pad(month)}-${pad(day)}`);
 }
 
-/** Anos de nascimento fora de [1900, ano atual] presentes na base (poucos registros). */
+/**
+ * Anos de nascimento fora de [1900, ano atual] presentes na base (7 registros em 2026-12).
+ * Duas consultas pelo índice de birth_date (uma por ponta) — paginar por id varria a tabela
+ * inteira e dava "statement timeout" com o banco ocupado (313 mil clientes, 2026-12-01).
+ */
 export function birthOutlierYears() {
   const lastYear = currentYear();
   return memo(`birth-outlier-years:${lastYear}`, 10 * 60 * 1000, async () => {
-    const rows = await fetchAllRows('clients', 'birth_date', (q) =>
-      q.is('deleted_at', null)
-        .or(`birth_date.lt.${FIRST_YEAR}-01-01,birth_date.gt.${lastYear}-12-31`)
-    );
-    return [...new Set(rows.map((r) => Number(r.birth_date.slice(0, 4))))];
+    const base = () => supabaseAdmin.from('clients').select('birth_date').is('deleted_at', null);
+    const [low, high] = await Promise.all([
+      base().lt('birth_date', `${FIRST_YEAR}-01-01`).order('birth_date', { ascending: true }).limit(1000),
+      base().gt('birth_date', `${lastYear}-12-31`).order('birth_date', { ascending: false }).limit(1000),
+    ]);
+    if (low.error) throw low.error;
+    if (high.error) throw high.error;
+    if (low.data.length === 1000 || high.data.length === 1000) {
+      console.warn('[birthDate] 1000+ datas fora do intervalo — revisar a qualidade dos dados');
+    }
+    return [...new Set([...low.data, ...high.data].map((r) => Number(r.birth_date.slice(0, 4))))];
   });
+}
+
+/**
+ * Versão que nunca falha: se o banco estiver ocupado (timeout), segue sem os anos inválidos —
+ * no máximo poucas pessoas com data digitada errada ficam fora da contagem — em vez de
+ * derrubar dashboard, lista por mês e painel de aniversários.
+ */
+export async function safeBirthOutlierYears() {
+  try {
+    return await birthOutlierYears();
+  } catch (err) {
+    console.warn('[birthDate] anos inválidos indisponíveis, seguindo sem eles:', err.message);
+    return [];
+  }
 }
 
 /**
@@ -58,7 +83,7 @@ export function birthOutlierYears() {
  */
 export async function fetchClientsByBirthday({ month, day = null }, columns, applyFilters = (q) => q) {
   const lastYear = currentYear();
-  const extraYears = await birthOutlierYears();
+  const extraYears = await safeBirthOutlierYears();
 
   return fetchAllRows('clients', columns, (q) => {
     const base = applyFilters(q.is('deleted_at', null));

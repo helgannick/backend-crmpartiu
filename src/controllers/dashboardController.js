@@ -2,7 +2,7 @@ import { supabaseAdmin } from "../supabase/supabaseClient.js";
 import { withoutDeleted } from "../utils/softDelete.js";
 import { fetchAllRows, chunk } from "../utils/fetchAll.js";
 import {
-  fetchClientsByBirthday, birthMonthOrFilter, birthDayDates, birthOutlierYears,
+  fetchClientsByBirthday, birthMonthOrFilter, birthDayDates, safeBirthOutlierYears,
 } from "../utils/birthDate.js";
 import { memo } from "../utils/memo.js";
 const supabase = supabaseAdmin;
@@ -92,7 +92,7 @@ export const BIRTHDAY_SAMPLE_LIMIT = 20;
 
 export async function getBirthdaySummary({ month, day }) {
   const lastYear = new Date().getUTCFullYear();
-  const extraYears = await birthOutlierYears();
+  const extraYears = await safeBirthOutlierYears();
   const dates = birthDayDates(month, day, lastYear, extraYears);
   const count = () =>
     withoutDeleted(supabase.from("clients").select("id", { count: "exact", head: true }));

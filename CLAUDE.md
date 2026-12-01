@@ -304,8 +304,15 @@ O `Max rows` do PostgREST neste projeto é **1000** (verificado em 2026-11-30). 
 - Varreduras pesadas do dashboard (cidades, origens, clientes p/ inativos) ficam em cache de
   **1 h** (`FULL_SCAN_TTL_MS`, `src/utils/memo.js`, em memória, por processo). Medido em
   2026-12-01 com **313 mil clientes**: ~32 s por varredura sem cache, ~40 ms com cache.
-  Cadastros novos podem levar até 1 h para aparecer nesses dois gráficos.
-  Solução definitiva (decisão pendente, muda o banco): view/RPC que agrega no Postgres.
+- `memo` é **stale-while-revalidate**: vencido o TTL, devolve o valor antigo na hora e recalcula
+  em segundo plano (erro na atualização mantém o valor antigo). Ninguém espera a varredura
+  depois que o cache esquentou uma vez. Dados de cidades/origens podem ter até ~1 h de atraso.
+- `server.js` → `warmDashboardCache()`: ao ligar (deploy, sleep do Render), pré-carrega anos
+  inválidos, cidades e origens **em sequência** (não disputar CPU do plano gratuito). Só leitura.
+- As varreduras sobrecarregam o banco do plano gratuito: outras consultas podem bater
+  **statement timeout** enquanto elas rodam (visto em 2026-12-01). Consultas auxiliares não
+  podem derrubar telas — ver `safeBirthOutlierYears()`.
+- Solução definitiva (decisão pendente, muda o banco): view/RPC que agrega no Postgres.
 
 ### GET /dashboard/birthdays/summary — usado pelo dashboard
 
@@ -324,6 +331,9 @@ atual: `birthMonthOrFilter(m)` → `.or(...)` com um intervalo por ano; `birthDa
 → `.in('birth_date', ...)` (29/02 só em ano bissexto). Anos fora desse intervalo (erro de digitação: 1196, 1888,
 2061, 2063, 2064) são descobertos por `birthOutlierYears()` (cache 10 min) e entram no filtro
 também — dashboard, lista (`GET /clients?month=`) e automação contam as mesmas pessoas.
+`birthOutlierYears` faz 2 consultas pelo índice de `birth_date` (uma por ponta); paginar por
+`id` varria a tabela e deu timeout. Quem consome usa **`safeBirthOutlierYears()`**: se o banco
+estiver ocupado, segue sem os anos inválidos (≤ 7 pessoas fora da contagem) e loga aviso.
 
 Validado contra varredura completa: novembro = 4734 (indicador e lista); 07/12 RJ c/ telefone = 122.
 
