@@ -15,7 +15,25 @@ import {
   getInactiveClients,
   getRetentionCohorts,
   getHotLeads,
+  getBirthdaySummary,
 } from "../controllers/dashboardController.js";
+
+// Data de hoje no fuso do Brasil. O Render roda em UTC: depois das 21h (BRT) o dia do
+// servidor já seria o seguinte.
+function todayInSaoPaulo() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo", month: "numeric", day: "numeric",
+  }).formatToParts(new Date());
+  const get = (t) => Number(parts.find((p) => p.type === t)?.value);
+  return { month: get("month"), day: get("day") };
+}
+
+function isValidMonthDay(month, day) {
+  if (!Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1) return false;
+  // 2000 é bissexto: aceita 29/02
+  return day <= new Date(Date.UTC(2000, month, 0)).getUTCDate();
+}
 
 const router = express.Router();
 
@@ -200,6 +218,26 @@ router.get("/month", async (req, res) => {
   try {
     const total = await getNewClientsMonth();
     res.json({ new_clients_month: total });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// GET /dashboard/birthdays/summary?month=12&day=1
+// { month, day, month_total, today_total, today: [{ id, name, city, birth_date }] (até 20) }
+// month/day opcionais (padrão: hoje em America/Sao_Paulo); inválidos → 400.
+router.get("/birthdays/summary", async (req, res) => {
+  const fallback = todayInSaoPaulo();
+  const hasParams = req.query.month !== undefined || req.query.day !== undefined;
+  const month = hasParams ? Number(req.query.month) : fallback.month;
+  const day = hasParams ? Number(req.query.day) : fallback.day;
+
+  if (!isValidMonthDay(month, day)) {
+    return res.status(400).json({ message: "Parâmetros month/day inválidos" });
+  }
+
+  try {
+    res.json(await getBirthdaySummary({ month, day }));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

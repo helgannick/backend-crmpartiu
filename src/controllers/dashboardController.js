@@ -1,12 +1,15 @@
 import { supabaseAdmin } from "../supabase/supabaseClient.js";
 import { withoutDeleted } from "../utils/softDelete.js";
 import { fetchAllRows, chunk } from "../utils/fetchAll.js";
-import { fetchClientsByBirthday } from "../utils/birthDate.js";
+import {
+  fetchClientsByBirthday, birthMonthOrFilter, birthDayDates, birthOutlierYears,
+} from "../utils/birthDate.js";
 import { memo } from "../utils/memo.js";
 const supabase = supabaseAdmin;
 
-// Indicadores que varrem a base inteira (~6 s para 63k linhas) ficam em cache por 10 min.
-const FULL_SCAN_TTL_MS = 10 * 60 * 1000;
+// Indicadores que varrem a base inteira ficam em cache por 1 h. Medido em 2026-12-01 com
+// 313 mil clientes: ~32 s por varredura (cidades, origens). Antes eram 10 min com 63 mil.
+const FULL_SCAN_TTL_MS = 60 * 60 * 1000;
 const notDeleted = (q) => q.is("deleted_at", null);
 
 function normalizeCity(city) {
@@ -80,6 +83,39 @@ export async function getBirthdaysThisMonth() {
   );
 }
 
+
+// Resumo leve para o dashboard: contagens no banco + amostra de quem faz aniversário no dia.
+// Substitui o uso de /dashboard/birthdays no dashboard, que trazia o mês inteiro com todas as
+// colunas (25 mil linhas / 7 s com 313 mil clientes) só para contar e achar os de hoje.
+// month/day vêm do navegador (fuso do usuário); a mesma regra de anos de /birthdays.
+export const BIRTHDAY_SAMPLE_LIMIT = 20;
+
+export async function getBirthdaySummary({ month, day }) {
+  const lastYear = new Date().getUTCFullYear();
+  const extraYears = await birthOutlierYears();
+  const dates = birthDayDates(month, day, lastYear, extraYears);
+  const count = () =>
+    withoutDeleted(supabase.from("clients").select("id", { count: "exact", head: true }));
+
+  const [monthRes, todayRes, sampleRes] = await Promise.all([
+    count().or(birthMonthOrFilter(month, lastYear, extraYears)),
+    count().in("birth_date", dates),
+    withoutDeleted(supabase.from("clients").select("id, name, city, birth_date"))
+      .in("birth_date", dates)
+      .order("name", { ascending: true })
+      .order("id", { ascending: true })
+      .limit(BIRTHDAY_SAMPLE_LIMIT),
+  ]);
+  for (const r of [monthRes, todayRes, sampleRes]) if (r.error) throw r.error;
+
+  return {
+    month,
+    day,
+    month_total: monthRes.count || 0,
+    today_total: todayRes.count || 0,
+    today: sampleRes.data || [],
+  };
+}
 
 export async function getRecentClients() {
   const { data, error } = await withoutDeleted(

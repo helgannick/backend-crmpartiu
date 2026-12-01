@@ -302,7 +302,20 @@ O `Max rows` do PostgREST neste projeto é **1000** (verificado em 2026-11-30). 
 - `.in('id', lista)` com milhares de ids estoura a URL → usar `chunk(lista, 200)`.
 - `message_logs` também já passou de 1000 linhas.
 - Varreduras pesadas do dashboard (cidades, origens, clientes p/ inativos) ficam em cache de
-  10 min (`src/utils/memo.js`, em memória, por processo).
+  **1 h** (`FULL_SCAN_TTL_MS`, `src/utils/memo.js`, em memória, por processo). Medido em
+  2026-12-01 com **313 mil clientes**: ~32 s por varredura sem cache, ~40 ms com cache.
+  Cadastros novos podem levar até 1 h para aparecer nesses dois gráficos.
+  Solução definitiva (decisão pendente, muda o banco): view/RPC que agrega no Postgres.
+
+### GET /dashboard/birthdays/summary — usado pelo dashboard
+
+`?month=12&day=1` (opcionais; padrão = hoje em America/Sao_Paulo; inválidos → 400).
+Retorna `{ month, day, month_total, today_total, today: [{ id, name, city, birth_date }] }`
+— contagens com `head: true` + amostra de até 20 (ordem por nome). ~0,5 s e ~3 KB.
+Validado contra a busca completa (2026-12-01): 01/12 → mês 25.133 / dia 823; 29/02 e 17/11
+também idênticos. O front manda month/day do navegador (o servidor roda em UTC).
+`GET /dashboard/birthdays` (mês inteiro, todas as colunas — 25 mil linhas / 7 s) continua
+existindo, mas **não deve ser usado em telas**.
 
 ### Aniversariantes: filtro no banco por ano (`src/utils/birthDate.js`)
 
@@ -330,11 +343,12 @@ Antes contava `status = 'active'/'inactive'` — valores que nem o CHECK de 001 
   `/api/birthday/cron-status` e o log de execução do cron falham em silêncio. A 006 do repo
   também é incompatível com o código (record_id NOT NULL, CHECK de action, sem RLS) —
   versão revisada aguardando autorização em `docs/proposta-migration-006-audit-logs.md`.
-- `message_logs` aceita **SELECT/INSERT/UPDATE/DELETE pela chave anon** (sem RLS, privilégios
-  padrão). Correção proposta e testada, aguardando aprovação: migration 008 em
-  `docs/sql/008_message_logs_rls.sql` (ver `docs/proposta-rls-message-logs.md`). O backend usa
-  `supabaseAdmin` (service_role) em todos os acessos a `message_logs` — **manter assim**: se
-  algum código novo usar o cliente anon nessa tabela, vai receber 42501 depois da 008.
+- `message_logs` **protegida desde 2026-12-01 (migration 008, aplicada no SQL Editor)**: RLS
+  ligado, **nenhuma policy**, `anon`/`authenticated` sem privilégio; só `service_role` acessa.
+  Antes, a policy "service role full access" valia para `{public}` com `USING (true)` e a chave
+  anon lia/gravava/apagava tudo. SQL e rollback em `docs/sql/008_*` (raiz do projeto).
+  **Todo acesso a `message_logs` precisa usar `supabaseAdmin`** — o cliente anon recebe 42501.
+  Ao criar policy no Supabase, sempre usar `TO <papel>`: sem isso ela vale para `public`.
 - `client_events` e `client_music_genres` também legíveis pela anon (só ids).
   `clients` e `interactions` estão protegidas.
 - `interactions` está **vazia** (não há tela que registre interações) — engajamento, retenção
