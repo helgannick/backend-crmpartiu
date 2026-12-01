@@ -7,6 +7,15 @@ import {
 import { memo } from "../utils/memo.js";
 const supabase = supabaseAdmin;
 
+// Contagens por cidade/origem: views da migration 009 (contam no Postgres, ~0,5 s) quando
+// existirem; senão, varredura paginada (~30–60 s com 313 mil clientes). Ver countByColumn().
+const VIEW_TTL_MS = 5 * 60 * 1000;
+// Erros que significam "a view não existe / não está acessível" (009 não aplicada ou revertida).
+// Só nesses casos cai para a varredura; timeout etc. propaga (o memo mantém o valor antigo).
+const VIEW_MISSING = new Set(["PGRST205", "PGRST200", "42P01", "42501"]);
+const viewMissingUntil = {};
+const VIEW_RECHECK_MS = 10 * 60 * 1000; // após ver a view ausente, tenta de novo em 10 min
+
 // Indicadores que varrem a base inteira ficam em cache por 1 h. Medido em 2026-12-01 com
 // 313 mil clientes: ~32 s por varredura (cidades, origens). Antes eram 10 min com 63 mil.
 const FULL_SCAN_TTL_MS = 60 * 60 * 1000;
@@ -275,17 +284,43 @@ export async function getEngagementTrends(months = 6) {
 /* TOP SOURCES                   */
 /* ============================= */
 
+/**
+ * Contagem de clientes (não excluídos) por valor de `column`: [{ value, total }].
+ * Usa a view (`view`, migration 009) e, se ela não existir/estiver inacessível, a varredura
+ * paginada — mesmo formato nos dois casos. Depois de ver a view ausente, só tenta de novo
+ * após 10 min (evita uma consulta falha a cada chamada).
+ */
+async function countByColumn(column, view) {
+  if ((viewMissingUntil[view] ?? 0) <= Date.now()) {
+    // Sonda com GET: só ele reporta "não existe" (PGRST205); o HEAD do fetchAllRows esconde.
+    const probe = await supabase.from(view).select(column).limit(1);
+    if (!probe.error) {
+      const rows = await fetchAllRows(view, `${column}, total`, (q) => q, { orderBy: column });
+      return rows.map((r) => ({ value: r[column], total: Number(r.total) }));
+    }
+    if (!VIEW_MISSING.has(probe.error.code)) throw probe.error;
+    viewMissingUntil[view] = Date.now() + VIEW_RECHECK_MS;
+    console.warn(`[dashboard] view ${view} indisponível (${probe.error.code}) — usando varredura`);
+  }
+  const rows = await fetchAllRows("clients", column, notDeleted);
+  const counts = new Map();
+  rows.forEach((r) => counts.set(r[column], (counts.get(r[column]) || 0) + 1));
+  return [...counts].map(([value, total]) => ({ value, total }));
+}
+
+const countsTtl = (view) =>
+  (viewMissingUntil[view] ?? 0) > Date.now() ? FULL_SCAN_TTL_MS : VIEW_TTL_MS;
+
 export async function getTopSources() {
-  const data = await memo('top-sources', FULL_SCAN_TTL_MS, () =>
-    fetchAllRows('clients', 'lead_source', notDeleted)
-  );
+  const view = 'dashboard_lead_source_counts';
+  const data = await memo('top-sources', countsTtl(view), () => countByColumn('lead_source', view));
 
   const map = {};
   let total = 0;
-  (data || []).forEach(({ lead_source }) => {
-    const key = lead_source || 'Não informado';
-    map[key] = (map[key] || 0) + 1;
-    total++;
+  data.forEach(({ value, total: n }) => {
+    const key = value || 'Não informado';
+    map[key] = (map[key] || 0) + n;
+    total += n;
   });
 
   return Object.entries(map)
@@ -399,17 +434,17 @@ export async function getRetentionCohorts(months = 6) {
 /* ============================= */
 
 export async function getClientsByCity() {
-  const data = await memo("clients-by-city", FULL_SCAN_TTL_MS, () =>
-    fetchAllRows("clients", "city", notDeleted)
-  );
+  const view = "dashboard_city_counts";
+  const data = await memo("clients-by-city", countsTtl(view), () => countByColumn("city", view));
 
   const map = new Map();
 
-  data.forEach(({ city }) => {
-    const normalized = normalizeCity(city);
+  // A view agrupa o texto cru; a normalização (trim, "rj" → Rio de Janeiro…) continua aqui.
+  data.forEach(({ value, total }) => {
+    const normalized = normalizeCity(value);
     if (!normalized) return;
 
-    map.set(normalized, (map.get(normalized) || 0) + 1);
+    map.set(normalized, (map.get(normalized) || 0) + total);
   });
 
   const result = Array.from(map.entries()).map(

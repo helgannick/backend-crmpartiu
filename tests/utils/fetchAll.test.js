@@ -37,3 +37,16 @@ describe('chunk', () => {
     expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
   });
 });
+
+describe('fetchAllRows — contagem indisponível', () => {
+  it('lança erro em vez de devolver [] quando o HEAD volta sem count (tabela/view inexistente)', async () => {
+    const { jest: j } = await import('@jest/globals');
+    j.resetModules();
+    j.unstable_mockModule('../../src/supabase/supabaseClient.js', () => {
+      const b = { select: () => b, is: () => b, then: (r) => r({ count: null, error: null, status: 204 }) };
+      return { supabaseAdmin: { from: () => b } };
+    });
+    const { fetchAllRows: f } = await import('../../src/utils/fetchAll.js');
+    await expect(f('nao_existe', 'id')).rejects.toMatchObject({ code: 'COUNT_UNAVAILABLE' });
+  });
+});

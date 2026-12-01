@@ -17,10 +17,17 @@ const CONCURRENCY = 6;
  * @param {{ orderBy?: string }} [options]  coluna única usada para paginação estável.
  */
 export async function fetchAllRows(table, columns, applyFilters = (q) => q, { orderBy = 'id' } = {}) {
-  const { count, error: countError } = await applyFilters(
+  const { count, error: countError, status } = await applyFilters(
     supabaseAdmin.from(table).select(orderBy, { count: 'exact', head: true })
   );
   if (countError) throw countError;
+  // Consulta HEAD esconde erros: tabela/view inexistente volta 204 com count null e sem erro.
+  // Sem esta checagem a função devolvia [] em silêncio — e o dashboard mostraria zeros.
+  if (typeof count !== 'number') {
+    throw Object.assign(new Error(`Contagem indisponível para "${table}" (HTTP ${status})`), {
+      code: 'COUNT_UNAVAILABLE',
+    });
+  }
 
   const fetchPage = async (page) => {
     const from = page * PAGE_SIZE;

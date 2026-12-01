@@ -312,7 +312,14 @@ O `Max rows` do PostgREST neste projeto é **1000** (verificado em 2026-11-30). 
 - As varreduras sobrecarregam o banco do plano gratuito: outras consultas podem bater
   **statement timeout** enquanto elas rodam (visto em 2026-12-01). Consultas auxiliares não
   podem derrubar telas — ver `safeBirthOutlierYears()`.
-- Solução definitiva (decisão pendente, muda o banco): view/RPC que agrega no Postgres.
+- **Cidades e origens via views (migration 009, APLICADA em 2026-12-01 — `docs/proposta-009-views-contagem.md`)**:
+  `countByColumn()` sonda a view com GET (`dashboard_city_counts` / `dashboard_lead_source_counts`)
+  e, se ela não existir (`PGRST205`/`42P01`/`42501`), volta à varredura e só tenta a view de
+  novo após 10 min. Timeout na view **propaga** (não dispara a varredura pesada). Com view,
+  TTL do cache = 5 min. A normalização de cidade continua em JS (`normalizeCity`).
+- **HEAD esconde erro**: `select(..., { count: 'exact', head: true })` em tabela/view inexistente
+  volta 204 com `count: null` e `error: null`. `fetchAllRows` agora lança `COUNT_UNAVAILABLE`
+  nesse caso — nunca devolver `[]` em silêncio. Para checar existência, usar GET (`.limit(1)`).
 
 ### GET /dashboard/birthdays/summary — usado pelo dashboard
 
