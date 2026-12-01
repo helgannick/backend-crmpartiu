@@ -1,4 +1,5 @@
 import { supabaseAdmin as supabase, createAuthClient } from '../supabase/supabaseClient.js';
+import { logAction } from '../services/auditService.js';
 
 const isProd = process.env.NODE_ENV === 'production';
 
@@ -92,4 +93,62 @@ export async function session(req, res) {
     },
     expiresAt: data.user.session?.expires_at ?? null,
   });
+}
+
+// Mensagens do Supabase Auth → português (códigos de erro do GoTrue)
+function passwordErrorMessage(err) {
+  if (err?.code === 'same_password') return 'A nova senha precisa ser diferente da atual';
+  if (err?.code === 'weak_password') {
+    const reasons = err?.reasons ?? err?.weak_password?.reasons ?? [];
+    if (reasons.includes('pwned')) return 'Esta senha aparece em vazamentos de dados conhecidos — escolha outra';
+    return 'Senha fraca — use uma senha mais longa e variada';
+  }
+  return 'Não foi possível trocar a senha. Tente novamente.';
+}
+
+/**
+ * POST /auth/change-password — o próprio usuário troca a senha.
+ * 1. Confirma a senha atual (login num cliente descartável — nunca no supabaseAdmin).
+ * 2. Troca a senha com a sessão desse login (sem poderes de admin).
+ * 3. Encerra as OUTRAS sessões (outros dispositivos e o login antigo deste navegador) e grava
+ *    os cookies da sessão nova, para o usuário continuar logado aqui.
+ * 4. Registra no histórico só o fato ({ password_changed: true }), nunca a senha.
+ */
+export async function changePassword(req, res) {
+  const { current_password, new_password } = req.body;
+  const email = req.user?.email;
+  if (!email) return res.status(401).json({ message: 'Sessão inválida' });
+
+  const client = createAuthClient();
+  const { data: signIn, error: signInError } = await client.auth.signInWithPassword({
+    email,
+    password: current_password,
+  });
+  if (signInError || !signIn?.session) {
+    return res.status(400).json({ message: 'Senha atual incorreta' });
+  }
+
+  const { error: updateError } = await client.auth.updateUser({ password: new_password });
+  if (updateError) {
+    console.warn('[auth] troca de senha recusada:', updateError.code || updateError.message);
+    return res.status(400).json({ message: passwordErrorMessage(updateError) });
+  }
+
+  const { error: othersError } = await client.auth.signOut({ scope: 'others' });
+  if (othersError) console.warn('[auth] falha ao encerrar outras sessões:', othersError.message);
+
+  const { data: current } = await client.auth.getSession();
+  const sessionNow = current?.session ?? signIn.session;
+  res.cookie('auth_token', sessionNow.access_token, COOKIE_OPTIONS);
+  res.cookie('refresh_token', sessionNow.refresh_token, REFRESH_COOKIE_OPTIONS);
+
+  logAction({
+    tableName: 'users',
+    recordId: req.user.id,
+    action: 'UPDATE',
+    newValues: { password_changed: true },
+    user: req.user,
+  });
+
+  return res.json({ success: true });
 }

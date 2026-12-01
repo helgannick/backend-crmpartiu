@@ -344,6 +344,15 @@ as tabelas eram abertas; com 006/008/009 apareceu como `permission denied for ta
 - `getUser(token)` é seguro (não guarda sessão).
 - Teste: `tests/routes/auth.test.js` (login e refresh não chamam o admin).
 
+## POST /auth/change-password (troca de senha pelo próprio usuário)
+
+`authMiddleware` + mesmo limitador do login (10 / 15 min) + `changePasswordSchema`
+(`src/schemas/authSchema.js`: ≥ 10, letra e número, ≠ atual, ≤ 72). Fluxo no controller:
+login com a senha atual num `createAuthClient()` → `updateUser({ password })` com essa sessão
+(sem admin) → `signOut({ scope: 'others' })` (derruba outros dispositivos e o login antigo deste
+navegador) → grava cookies da sessão nova → `logAction` em `users` com `{ password_changed: true }`
+(nunca a senha). Erros do Supabase traduzidos (`same_password`, `weak_password`/`pwned`).
+
 ## Supabase corta respostas em 1000 linhas — SEMPRE paginar varreduras
 
 O `Max rows` do PostgREST neste projeto é **1000** (verificado em 2026-11-30). Qualquer

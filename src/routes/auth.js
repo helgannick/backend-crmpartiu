@@ -1,5 +1,7 @@
 import { Router } from 'express';
-import { login, logout, me, session, refresh } from '../controllers/authController.js';
+import { login, logout, me, session, refresh, changePassword } from '../controllers/authController.js';
+import { validate } from '../middleware/validate.js';
+import { changePasswordSchema } from '../schemas/authSchema.js';
 import { authMiddleware } from '../auth/authMiddleware.js';
 import { login as loginLimiter } from '../middleware/rateLimiter.js';
 
@@ -124,5 +126,29 @@ router.get('/me', authMiddleware, me);
  *         description: Sessão inválida
  */
 router.get('/session', authMiddleware, session);
+
+/**
+ * @swagger
+ * /auth/change-password:
+ *   post:
+ *     summary: O usuário logado troca a própria senha (confirma a atual; encerra outras sessões)
+ *     tags: [Auth]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [current_password, new_password]
+ *             properties:
+ *               current_password: { type: string }
+ *               new_password: { type: string, minLength: 10, description: "letras e números" }
+ *     responses:
+ *       200: { description: Senha trocada }
+ *       400: { description: Senha atual incorreta / nova senha inválida }
+ *       401: { description: Não autenticado }
+ *       429: { description: Muitas tentativas (mesmo limite do login) }
+ */
+router.post('/change-password', loginLimiter, authMiddleware, validate(changePasswordSchema), changePassword);
 
 export default router;
