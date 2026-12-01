@@ -283,6 +283,7 @@ Restaurar: `POST /clients/:id/restore` (limpa `deleted_at`).
 SQL Editor (não pelo `apply-migrations.sh`) e copiadas para `supabase/migrations/` para o repo
 refletir o banco. Ambas idempotentes. A `006` antiga (`006_create_audit_log.sql`, nunca aplicada)
 foi substituída por `006_audit_logs.sql`, também aplicada pelo SQL Editor em 2026-12-01.
+`010_contact_consents.sql` idem (aplicada em 2026-12-01; anon negado, backend só SELECT/INSERT).
 
 ## Endpoint GET /clients/:id/messages
 
@@ -349,6 +350,17 @@ as tabelas eram abertas; com 006/008/009 apareceu como `permission denied for ta
   `[supabase] supabaseAdmin recebeu sessão de usuário`. Ver isso no log = bug novo.
 - `getUser(token)` é seguro (não guarda sessão).
 - Teste: `tests/routes/auth.test.js` (login e refresh não chamam o admin).
+
+## Consentimento de contato (LGPD) — `contact_consents` (migration 010, APLICADA em 2026-12-01)
+
+- Tabela de **histórico** (somente inserção): cada linha = opt-in/opt-out por canal, com
+  `source`, `text_version` e `consent_text` (texto exato exibido = prova). Estado atual = linha
+  mais recente por (client_id, channel). Só o backend lê/insere.
+- Cadastro público: `marketing_consent: true` + `consent_version` → `recordConsent()`
+  (`src/services/consentService.js`, `CONSENT_TEXTS`). Versão desconhecida ou tabela ausente →
+  **não registra, loga e o cadastro segue** (`consent_recorded: false` na resposta).
+- A Central de Campanhas deve usar esta tabela para filtrar quem pode receber e gravar opt-out.
+- `instagram` agora é aceito/salvo no cadastro (antes o público mandava `Instagram` e sumia).
 
 ## POST /auth/change-password (troca de senha pelo próprio usuário)
 

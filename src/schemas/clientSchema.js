@@ -22,6 +22,10 @@ export const clientCreateSchema = z.object({
   music_genre_other:  z.string().max(100).optional(),
   last_event:         z.string().max(150).optional(),
   contacted:          z.boolean().optional(),
+  instagram:          z.string().max(100).optional(),
+  // Caixa opcional do cadastro público (LGPD). Só true registra; versão = texto exibido.
+  marketing_consent:  z.boolean().optional(),
+  consent_version:    z.string().max(50).optional(),
 });
 
 // Edição (PUT/PATCH /clients/:id): todos os campos opcionais e os "limpáveis" aceitam null

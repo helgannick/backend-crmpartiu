@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "../supabase/supabaseClient.js";
 import { withoutDeleted, onlyDeleted, softDelete, restore } from "../utils/softDelete.js";
 import { logAction } from "../services/auditService.js";
+import { recordConsent } from "../services/consentService.js";
 import { birthMonthOrFilter, safeBirthOutlierYears } from "../utils/birthDate.js";
 
 // clientsController usa supabaseAdmin: operações tocam lookup tables (events, music_genres)
@@ -49,6 +50,9 @@ export async function createClient(payload, user = null) {
     last_event,
     birth_date,
     contacted,
+    instagram,
+    marketing_consent,
+    consent_version,
   } = payload;
 
   // Normaliza campos que o frontend pode enviar com nomes diferentes
@@ -110,6 +114,8 @@ export async function createClient(payload, user = null) {
         bought_with_partiu: bought_with_partiu ?? false,
         favorite_event_id: resolvedFavoriteEventId,
         birth_date: birth_date || null,
+        // Antes o cadastro público mandava "Instagram" e o campo era descartado
+        instagram: instagram?.trim() || null,
       },
     ])
     .select("*")
@@ -214,7 +220,17 @@ export async function createClient(payload, user = null) {
 
   logAction({ tableName: 'clients', recordId: client.id, action: 'INSERT', newValues: client, user });
 
-  return client; // ← retorna client para a rota conseguir acessar .id
+  // Consentimento de WhatsApp (caixa opcional, desmarcada por padrão). Falha não derruba o cadastro.
+  let consent = { recorded: false, reason: 'not_given' };
+  if (marketing_consent === true) {
+    consent = await recordConsent({
+      clientId,
+      source: user === 'public' ? 'cadastro_publico' : 'crm',
+      version: consent_version,
+    });
+  }
+
+  return { ...client, consent_recorded: consent.recorded }; // ← a rota usa .id
 }
 
 /* ============================= */

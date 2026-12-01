@@ -57,7 +57,8 @@ router.post('/register', publicRegister, validate(clientCreateSchema), async (re
       id: client.id,
       name: client.name,
       phone: client.phone,
-      email: client.email
+      email: client.email,
+      consent_recorded: client.consent_recorded,
     });
   } catch (err) {
     console.error('public.register error', err);
