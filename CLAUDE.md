@@ -236,6 +236,18 @@ Retorna D-7/D-0 enriquecido com status de mensagem por cliente + stats do ano:
 Cada cliente tem `messageStatus: { status, campaign } | null`.
 Status possíveis: `pending_reply`, `sent`, `failed`, `expired`, `birthday_converted`.
 
+## Edição de cliente (PUT/PATCH /clients/:id) — `clientUpdateSchema`
+
+Schema próprio (não é mais `clientCreateSchema.partial()`): todos os campos opcionais e os
+limpáveis aceitam **null** (= apagar o valor; `updateClient` grava null). Nome/email não aceitam
+null. Antes, campo vazio vindo do formulário dava `expected string, received null` e a edição
+falhava para quase toda a base (2026-12-01).
+
+- `music_genres` presente **substitui** todos os gêneros do cliente (delete + insert). O front
+  só envia se a seleção mudou — nunca enviar `[]` sem ter carregado os gêneros atuais.
+- **Pendência conhecida:** `last_event` e `music_genre_other` são aceitos mas **ignorados** na
+  edição (não há colunas; no cadastro viram `client_events` / gênero novo).
+
 ## Endpoint GET /clients/deleted (Lixeira)
 
 Paginado desde 2026-12-01: `?page=&limit=` (máx. 100) → `{ data, total, page, limit }`, ordem
