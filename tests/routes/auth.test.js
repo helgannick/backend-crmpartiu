@@ -3,21 +3,28 @@ import request from 'supertest';
 
 // Mock supabase ANTES de importar app
 const mockSignIn = jest.fn();
+const mockRefresh = jest.fn();
 const mockGetUser = jest.fn();
+// Login/refresh NUNCA podem acontecer no cliente admin (bug de 2026-12-01: depois do login o
+// backend inteiro passava a consultar como o usuário e recebia "permission denied").
+const adminSignIn = jest.fn();
+const adminRefresh = jest.fn();
+const mockCreateAuthClient = jest.fn(() => ({ auth: { signInWithPassword: mockSignIn, refreshSession: mockRefresh } }));
 
 jest.unstable_mockModule('../../src/supabase/supabaseClient.js', () => ({
+  createAuthClient: mockCreateAuthClient,
   supabase: {
-    auth: { signInWithPassword: mockSignIn, getUser: mockGetUser },
+    auth: { getUser: mockGetUser },
   },
   supabaseAdmin: {
-    auth: { signInWithPassword: mockSignIn, getUser: mockGetUser },
+    auth: { signInWithPassword: adminSignIn, refreshSession: adminRefresh, getUser: mockGetUser },
   },
 }));
 
 const { default: app } = await import('../../src/app.js');
 
 describe('POST /auth/login', () => {
-  beforeEach(() => { mockSignIn.mockReset(); mockGetUser.mockReset(); });
+  beforeEach(() => { mockSignIn.mockReset(); mockRefresh.mockReset(); mockGetUser.mockReset(); adminSignIn.mockReset(); adminRefresh.mockReset(); mockCreateAuthClient.mockClear(); });
 
   it('returns 400 when email or password missing', async () => {
     const res = await request(app).post('/auth/login').send({ email: 'a@b.com' });
@@ -70,5 +77,24 @@ describe('POST /auth/logout', () => {
     const res = await request(app).post('/auth/logout');
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
+  });
+
+  it('login usa cliente descartável, nunca o supabaseAdmin', async () => {
+    mockSignIn.mockResolvedValue({
+      data: { session: { access_token: 'tok', refresh_token: 'ref' }, user: { id: '1', email: 'a@b.com', user_metadata: {} } },
+      error: null,
+    });
+    const res = await request(app).post('/auth/login').send({ email: 'a@b.com', password: 'x' });
+    expect(res.status).toBe(200);
+    expect(mockCreateAuthClient).toHaveBeenCalled();
+    expect(adminSignIn).not.toHaveBeenCalled();
+  });
+
+  it('refresh usa cliente descartável, nunca o supabaseAdmin', async () => {
+    mockRefresh.mockResolvedValue({ data: { session: { access_token: 't2', refresh_token: 'r2' } }, error: null });
+    const res = await request(app).post('/auth/refresh').set('Cookie', 'refresh_token=abc');
+    expect(res.status).toBe(200);
+    expect(mockRefresh).toHaveBeenCalledWith({ refresh_token: 'abc' });
+    expect(adminRefresh).not.toHaveBeenCalled();
   });
 });

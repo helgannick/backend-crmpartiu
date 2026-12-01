@@ -7,6 +7,7 @@ process.env.CRON_SECRET = 'test-cron-key';
 const mockGetUser = jest.fn();
 const mockFrom = jest.fn(() => { throw new Error('banco não deveria ser tocado'); });
 jest.unstable_mockModule('../../src/supabase/supabaseClient.js', () => ({
+  createAuthClient: () => ({ auth: {} }),
   supabase: { auth: { getUser: mockGetUser } },
   supabaseAdmin: { auth: { getUser: mockGetUser }, from: mockFrom },
 }));

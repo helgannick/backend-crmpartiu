@@ -32,6 +32,7 @@ function builder(table) {
 }
 
 jest.unstable_mockModule('../../src/supabase/supabaseClient.js', () => ({
+  createAuthClient: () => ({ auth: {} }),
   supabase: { auth: { getUser: mockGetUser } },
   supabaseAdmin: { auth: { getUser: mockGetUser }, from: (t) => builder(t) },
 }));

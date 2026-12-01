@@ -1,4 +1,4 @@
-import { supabaseAdmin as supabase } from '../supabase/supabaseClient.js';
+import { supabaseAdmin as supabase, createAuthClient } from '../supabase/supabaseClient.js';
 
 const isProd = process.env.NODE_ENV === 'production';
 
@@ -26,7 +26,8 @@ export async function login(req, res) {
     return res.status(400).json({ message: 'Email e senha são obrigatórios' });
   }
 
-  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  // Cliente descartável: login no supabaseAdmin faria o backend inteiro consultar como este usuário.
+  const { data, error } = await createAuthClient().auth.signInWithPassword({ email, password });
 
   if (error || !data?.session) {
     return res.status(401).json({ message: 'Credenciais inválidas' });
@@ -57,7 +58,7 @@ export async function refresh(req, res) {
     return res.status(401).json({ message: 'Refresh token ausente' });
   }
 
-  const { data, error } = await supabase.auth.refreshSession({ refresh_token: refreshTokenValue });
+  const { data, error } = await createAuthClient().auth.refreshSession({ refresh_token: refreshTokenValue });
 
   if (error || !data?.session) {
     res.clearCookie('auth_token', COOKIE_OPTIONS);

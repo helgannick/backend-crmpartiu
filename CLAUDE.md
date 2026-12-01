@@ -327,6 +327,23 @@ O job do **relatório semanal** também foi apagado no mesmo dia. Para recriar:
 Os dois jobs estavam configurados no **cron-job.org**, que é externo ao repositório. Nenhum
 job de cron roda dentro do backend (não há `node-cron` agendado em `server.js`).
 
+## ⚠️ NUNCA fazer login no `supabaseAdmin` (bug encontrado em 2026-12-01)
+
+O supabase-js usa o **token da sessão** (se o cliente tiver uma) no lugar da chave em toda
+consulta (`SupabaseClient._getAccessToken`). O `authController` fazia `signInWithPassword` e
+`refreshSession` no `supabaseAdmin`: depois do 1º login, **todo o backend** passava a consultar
+como o usuário logado (papel `authenticated`), não como `service_role`. Ficou invisível enquanto
+as tabelas eram abertas; com 006/008/009 apareceu como `permission denied for table audit_logs`
+(e quebrava também message_logs — painel de aniversários, leads, aba Mensagens — e as views).
+
+**How to apply:**
+- Login/refresh → `createAuthClient()` (cliente **descartável**, um por chamada).
+- `supabaseAdmin` e os demais clientes: `persistSession/autoRefreshToken: false`.
+- Trava em `supabaseClient.js`: se o admin receber sessão, ela é removida e loga
+  `[supabase] supabaseAdmin recebeu sessão de usuário`. Ver isso no log = bug novo.
+- `getUser(token)` é seguro (não guarda sessão).
+- Teste: `tests/routes/auth.test.js` (login e refresh não chamam o admin).
+
 ## Supabase corta respostas em 1000 linhas — SEMPRE paginar varreduras
 
 O `Max rows` do PostgREST neste projeto é **1000** (verificado em 2026-11-30). Qualquer

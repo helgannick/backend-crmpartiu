@@ -6,6 +6,7 @@ const mockGetUser = jest.fn();
 const mockFrom = jest.fn();
 
 jest.unstable_mockModule('../../src/supabase/supabaseClient.js', () => ({
+  createAuthClient: () => ({ auth: {} }),
   supabase: { auth: { getUser: mockGetUser } },
   supabaseAdmin: {
     auth: { getUser: mockGetUser },
