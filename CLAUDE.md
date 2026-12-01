@@ -236,6 +236,24 @@ Retorna D-7/D-0 enriquecido com status de mensagem por cliente + stats do ano:
 Cada cliente tem `messageStatus: { status, campaign } | null`.
 Status possíveis: `pending_reply`, `sent`, `failed`, `expired`, `birthday_converted`.
 
+## Endpoint GET /clients/deleted (Lixeira)
+
+Paginado desde 2026-12-01: `?page=&limit=` (máx. 100) → `{ data, total, page, limit }`, ordem
+`deleted_at DESC, id DESC`. Antes devolvia array sem `.range()` (cortaria em 1.000 em silêncio).
+Restaurar: `POST /clients/:id/restore` (limpa `deleted_at`).
+
+## Endpoint GET /api/whatsapp/status
+
+`{ connected, state, instance, error?, sending_enabled }` — só lê `connectionState` na Evolution
+(não reconecta nem envia). `sending_enabled` = `WHATSAPP_SENDING_ENABLED`.
+
+## Migrations aplicadas fora do script
+
+`008_message_logs_rls.sql` e `009_dashboard_count_views.sql` foram aplicadas em 2026-12-01 pelo
+SQL Editor (não pelo `apply-migrations.sh`) e copiadas para `supabase/migrations/` para o repo
+refletir o banco. Ambas idempotentes. A `006` do repo **nunca** foi aplicada e está desatualizada
+(ver `docs/proposta-migration-006-audit-logs.md`).
+
 ## Endpoint GET /clients/:id/messages
 
 Retorna até 50 registros de `message_logs` do cliente, ordenados por `sent_at DESC`.

@@ -426,11 +426,20 @@ export async function restoreClient(id, user = null) {
   return true;
 }
 
-export async function listDeletedClients() {
-  const { data, error } = await onlyDeleted(
-    supabase.from("clients").select("*")
-  ).order("deleted_at", { ascending: false });
+// Lixeira paginada. Antes devolvia a lista inteira sem .range() — acima de 1.000 excluídos o
+// Supabase cortaria em silêncio (mesmo problema da Etapa 0).
+export async function listDeletedClients(query = {}) {
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(Math.max(1, Number(query.limit) || 20), 100);
+  const offset = (page - 1) * limit;
+
+  const { data, count, error } = await onlyDeleted(
+    supabase.from("clients").select("*", { count: "exact" })
+  )
+    .order("deleted_at", { ascending: false })
+    .order("id", { ascending: false })
+    .range(offset, offset + limit - 1);
 
   if (error) throw error;
-  return data || [];
+  return { data: data || [], total: count ?? 0, page, limit };
 }

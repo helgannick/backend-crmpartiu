@@ -142,8 +142,8 @@ router.post("/", validate(clientCreateSchema), async (req, res) => {
  */
 router.get("/deleted", async (req, res) => {
   try {
-    const data = await listDeletedClients();
-    res.json(data);
+    // { data, total, page, limit } — ?page=&limit= (máx. 100)
+    res.json(await listDeletedClients(req.query));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

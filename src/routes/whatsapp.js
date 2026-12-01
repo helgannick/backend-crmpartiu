@@ -8,8 +8,9 @@ const router = express.Router();
 // GET /api/whatsapp/status
 router.get('/status', authMiddleware, async (req, res) => {
   try {
+    // Só lê o estado da instância na Evolution (não reconecta nem envia nada).
     const status = await evolutionService.checkConnection();
-    res.json(status);
+    res.json({ ...status, sending_enabled: WHATSAPP_SENDING_ENABLED });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
